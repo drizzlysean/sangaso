@@ -9,8 +9,11 @@ rules_version = '2';
 //   id, email, role ('seeker'|'provider'|'admin'), isVerified,
 //   isBanned, isSuspended, kycApproved (admin-only), displayName,
 //   photoUrl, phoneNumber, city, address, tradingName, category,
-//   bio, basePrice, heardAbout, createdAt, updatedAt, consent,
-//   fcmTokens. Contains PII -> readable only by self/admin.
+//   bio, basePrice, heardAbout, createdAt, updatedAt, consent.
+//   Legacy fcmTokens map may remain on existing documents but is no longer
+//   client-writable. Active device tokens live in the owner-scoped
+//   users/{uid}/fcmTokens/{tokenId} subcollection below. Contains PII ->
+//   readable only by self/admin.
 //
 // publicProfiles/{uid}
 //   Non-PII projection: displayName, tradingName, category, city,
@@ -114,11 +117,32 @@ function isValidConsent(value) {
     && (!('privacy' in value) || value.privacy is bool));
 }
 
-function isValidFcmTokens(value) {
-  return value == null || (value is map
-    && value.size() <= 20
-    && value.keys().all(k, k is string && k.size() <= 512)
-    && value.values().all(v, v is string && v.size() <= 512));
+// Compatibility validator for legacy users/{uid}.fcmTokens maps only.
+// Clients can no longer write this field, so detailed per-entry validation is
+// unnecessary here. This deliberately avoids Map.values().all(), which the
+// authoritative local rules engine reports as an unknown function.
+function isValidLegacyFcmTokens(value) {
+  return value == null || (value is map && value.size() <= 20);
+}
+
+function isValidFcmTokenData(data) {
+  return hasAll(data, ['token', 'platform', 'createdAt', 'updatedAt'])
+    && hasOnly(data, ['token', 'platform', 'createdAt', 'updatedAt'])
+    && data.token is string
+    && data.token.size() > 0
+    && data.token.size() <= 512
+    && data.platform in ['android', 'ios', 'web']
+    && data.createdAt is timestamp
+    && data.updatedAt is timestamp
+    && data.updatedAt >= data.createdAt;
+}
+
+function isValidFcmTokenUpdate(data, previous) {
+  return isValidFcmTokenData(data)
+    && data.token == previous.token
+    && data.platform == previous.platform
+    && data.createdAt == previous.createdAt
+    && data.updatedAt >= previous.updatedAt;
 }
 
 // ===============================================================
@@ -152,7 +176,7 @@ function isValidUserData(data) {
     && isOptionalTimestamp(data, 'createdAt')
     && isOptionalTimestamp(data, 'updatedAt')
     && (!('consent' in data) || isValidConsent(data.consent))
-    && (!('fcmTokens' in data) || isValidFcmTokens(data.fcmTokens));
+    && (!('fcmTokens' in data) || isValidLegacyFcmTokens(data.fcmTokens));
 }
 
 function isValidServiceData(data) {
@@ -284,6 +308,7 @@ service cloud.firestore {
         && request.resource.data.isVerified == isEmailVerified()
         && request.resource.data.isBanned == false
         && request.resource.data.isSuspended == false
+        && !('fcmTokens' in request.resource.data)
         && (!('kycApproved' in request.resource.data) || request.resource.data.kycApproved == false);
 
       allow update: if isAuthenticated()
@@ -298,7 +323,7 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'isVerified', 'displayName', 'photoUrl', 'phoneNumber', 'city',
               'address', 'tradingName', 'category', 'bio', 'basePrice',
-              'heardAbout', 'updatedAt', 'fcmTokens'
+              'heardAbout', 'updatedAt'
             ])
             && (
               !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isVerified'])
@@ -319,6 +344,19 @@ service cloud.firestore {
         );
 
       allow delete: if isAdmin();
+
+      // Device tokens are PII and belong only to the authenticated owner.
+      // One document per installed app instance avoids overwriting other
+      // devices. The document id is a deterministic hash of the token, but
+      // rules intentionally do not depend on that client-side derivation.
+      match /fcmTokens/{tokenId} {
+        allow read: if isSelf(userId);
+        allow create: if isSelf(userId)
+          && isValidFcmTokenData(request.resource.data);
+        allow update: if isSelf(userId)
+          && isValidFcmTokenUpdate(request.resource.data, resource.data);
+        allow delete: if isSelf(userId);
+      }
     }
 
     match /publicProfiles/{userId} {
