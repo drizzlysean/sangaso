@@ -72,16 +72,24 @@ class FirebaseBookingService implements BookingService {
         '6ba7b811-9dad-11d1-80b4-00c04fd430c8', fingerprint);
 
     // Query by document id instead of reading the document directly. A direct
-    // get() on a not-yet-created booking is denied by firestore.rules:355-358
-    // because resource.data is null; a query only evaluates rules for documents
-    // that actually exist.
-    final existingQuery = await _firestore
-        .collection('bookings')
-        .where(FieldPath.documentId, isEqualTo: id)
-        .limit(1)
-        .get();
+    // get() on a not-yet-created booking is denied by firestore.rules because
+    // resource.data is null. Authoritative rules also deny a missing-document
+    // query, so a permission-denied lookup is treated as "no visible record";
+    // the create rule still binds the booking to the authenticated seeker.
+    QuerySnapshot<Map<String, dynamic>>? existingQuery;
+    try {
+      existingQuery = await _firestore
+          .collection('bookings')
+          .where(FieldPath.documentId, isEqualTo: id)
+          .limit(1)
+          .get();
+    } on FirebaseException catch (error) {
+      if (error.code != 'permission-denied') rethrow;
+    }
+    final existingDocs =
+        existingQuery?.docs ?? <QueryDocumentSnapshot<Map<String, dynamic>>>[];
     final existingData =
-        existingQuery.docs.isEmpty ? null : existingQuery.docs.first.data();
+        existingDocs.isEmpty ? null : existingDocs.first.data();
     if (existingData != null && existingData.containsKey('status')) {
       final status = existingData['status'];
       final activeStatuses = {'requested', 'accepted', 'inProgress'};

@@ -113,6 +113,32 @@ async function firestoreRequest(method, documentPath, token, body, updateFields)
   return response.status;
 }
 
+async function firestoreListQuery(field, value, token) {
+  const response = await fetch(
+    `${firestoreBase}/v1/projects/${PROJECT}/databases/(default)/documents:runQuery`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'bookings' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: field },
+              op: 'EQUAL',
+              value: str(value),
+            },
+          },
+        },
+      }),
+    },
+  );
+  return response.status;
+}
+
 function bookingFields(overrides = {}) {
   return {
     id: str(overrides.id),
@@ -208,6 +234,19 @@ async function main() {
   record('missing booking read is denied (null resource.data)', 403,
     await firestoreRequest('GET', 'bookings/missing-booking-rules-check', seeker.token),
     'firestore.rules:355-358; client must query by document id instead');
+  record('seeker can list own bookings', 200,
+    await firestoreListQuery('seekerId', seeker.uid, seeker.token),
+    'firestore.rules:355-359 null-safe participant read');
+  record('provider can list own bookings', 200,
+    await firestoreListQuery('providerId', provider.uid, provider.token),
+    'firestore.rules:355-359 null-safe participant read');
+  record('unrelated account cannot list participant bookings', 403,
+    await firestoreListQuery('seekerId', seeker.uid, unrelated.token),
+    'firestore.rules:355-359 still denies non-participants');
+  record('missing booking id query is denied by rules', 403,
+    await firestoreListQuery('__name__',
+      'bookings/missing-booking-rules-check', seeker.token),
+    'client treats denied idempotency lookup as no visible record');
 
   const now = new Date().toISOString();
   record('provider can accept requested booking', 200,
