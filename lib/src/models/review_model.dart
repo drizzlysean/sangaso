@@ -7,7 +7,7 @@ class ReviewModel {
   final String bookingId;
   final String seekerId;
   final String providerId;
-  final double rating;
+  final int rating;
   final String comment;
   final DateTime createdAt;
 
@@ -39,7 +39,7 @@ class ReviewModel {
       bookingId: map['bookingId'] ?? '',
       seekerId: map['seekerId'] ?? '',
       providerId: map['providerId'] ?? '',
-      rating: (map['rating'] as num).toDouble(),
+      rating: (map['rating'] as num).round(),
       comment: map['comment'] ?? '',
       createdAt: parseFirestoreDate(map['createdAt'], field: 'createdAt'),
     );

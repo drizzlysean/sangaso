@@ -6,7 +6,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('FirebaseReviewService', () {
-    test('addReview writes the review and marks it completing a booking',
+    test('addReview writes a rules-compatible review with a deterministic id',
         () async {
       final firestore = FakeFirebaseFirestore();
       final service = FirebaseReviewService(firestore: firestore);
@@ -15,15 +15,18 @@ void main() {
         bookingId: 'b-7',
         seekerId: 'seeker-1',
         providerId: 'provider-1',
-        rating: 4.5,
+        rating: 4,
         comment: 'Quick and tidy work.',
       );
 
       final docs = await firestore.collection('reviews').get();
       expect(docs.docs, hasLength(1));
-      final map = docs.docs.first.data();
+      final doc = docs.docs.first;
+      expect(doc.id, 'b-7_seeker-1');
+      final map = doc.data();
       expect(map['bookingId'], 'b-7');
-      expect(map['rating'], 4.5);
+      expect(map['rating'], 4);
+      expect(map['rating'], isA<int>());
       expect(map['comment'], 'Quick and tidy work.');
     });
 
@@ -36,7 +39,7 @@ void main() {
           bookingId: 'b-8',
           seekerId: 'seeker-1',
           providerId: 'provider-1',
-          rating: 9.9,
+          rating: 9,
           comment: 'amazing',
         ),
         throwsA(isA<ArgumentError>()),

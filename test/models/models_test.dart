@@ -148,11 +148,13 @@ void main() {
         'bookingId': 'b1',
         'seekerId': 's1',
         'providerId': 'p1',
-        'rating': 4.5,
+        'rating': 4,
         'comment': 'Great work',
         'createdAt': '2026-01-01T00:00:00.000Z',
       });
       expect(review.createdAt.toUtc().year, 2026);
+      expect(review.rating, 4);
+      expect(review.rating, isA<int>());
 
       final notification = NotificationModel.fromMap({
         'id': 'n1',
@@ -172,6 +174,20 @@ void main() {
         'timestamp': Timestamp.fromDate(DateTime(2026, 1, 1)),
       });
       expect(message.timestamp, DateTime(2026, 1, 1));
+    });
+
+    test('normalizes legacy numeric ratings to whole stars', () {
+      final review = ReviewModel.fromMap({
+        'id': 'r2',
+        'bookingId': 'b2',
+        'seekerId': 's2',
+        'providerId': 'p2',
+        'rating': 4.5,
+        'comment': 'Legacy value',
+        'createdAt': '2026-01-01T00:00:00.000Z',
+      });
+      expect(review.rating, 5);
+      expect(review.rating, isA<int>());
     });
   });
 }

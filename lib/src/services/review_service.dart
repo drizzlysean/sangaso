@@ -1,5 +1,4 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:uuid/uuid.dart';
 import '../models/review_model.dart';
 
 abstract class ReviewService {
@@ -7,7 +6,7 @@ abstract class ReviewService {
     required String bookingId,
     required String seekerId,
     required String providerId,
-    required double rating,
+    required int rating,
     required String comment,
   });
   Stream<List<ReviewModel>> getReviewsForProvider(String providerId);
@@ -16,8 +15,6 @@ abstract class ReviewService {
 
 class FirebaseReviewService implements ReviewService {
   final FirebaseFirestore? _firestoreOverride;
-  final _uuid = const Uuid();
-
   FirebaseReviewService({FirebaseFirestore? firestore})
       : _firestoreOverride = firestore;
 
@@ -29,10 +26,10 @@ class FirebaseReviewService implements ReviewService {
     required String bookingId,
     required String seekerId,
     required String providerId,
-    required double rating,
+    required int rating,
     required String comment,
   }) async {
-    if (rating < 1.0 || rating > 5.0) {
+    if (rating < 1 || rating > 5) {
       throw ArgumentError.value(
           rating, 'rating', 'Rating must be between 1 and 5.');
     }
@@ -48,7 +45,7 @@ class FirebaseReviewService implements ReviewService {
       throw Exception('You have already reviewed this booking.');
     }
 
-    final id = _uuid.v4();
+    final id = '${bookingId}_$seekerId';
     final review = ReviewModel(
       id: id,
       bookingId: bookingId,

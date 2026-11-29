@@ -54,7 +54,7 @@ class NoopReviewService implements ReviewService {
     required String bookingId,
     required String seekerId,
     required String providerId,
-    required double rating,
+    required int rating,
     required String comment,
   }) async {}
 

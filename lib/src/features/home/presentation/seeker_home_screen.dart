@@ -267,7 +267,7 @@ class _BookingSliver extends StatelessWidget {
 /// Shows the "rate service" dialog for a completed booking. Shared by both
 /// the mobile and web booking lists so review submission works everywhere.
 void showRateServiceDialog(BuildContext ctx, BookingModel b) {
-  double r = 5;
+  int r = 5;
   final c = TextEditingController();
   bool submitting = false;
   showDialog(context: ctx, builder: (_) => StatefulBuilder(builder: (c2, ss) => AlertDialog(
@@ -275,7 +275,7 @@ void showRateServiceDialog(BuildContext ctx, BookingModel b) {
     title: const Text('Rate service', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
     content: Column(mainAxisSize: MainAxisSize.min, children: [
       Row(mainAxisAlignment: MainAxisAlignment.center, children: List.generate(5, (i) => GestureDetector(
-        onTap: submitting ? null : () => ss(() => r = (i+1).toDouble()),
+        onTap: submitting ? null : () => ss(() => r = i + 1),
         child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3),
           child: Icon(i < r ? Icons.star_rounded : Icons.star_outline_rounded, size: 28, color: i < r ? AppColors.primary : AppColors.text3)),
       ))),
