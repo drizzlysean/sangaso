@@ -53,6 +53,7 @@ void main() {
       expect(raw.containsKey('providerEmail'), isFalse);
       expect(raw.containsKey('providerPhone'), isFalse);
       expect(raw.containsKey('seekerEmail'), isFalse);
+      expect(raw.containsKey('seekerPhone'), isFalse);
 
       final booking = BookingModel.fromMap(raw);
       expect(booking.status, BookingStatus.requested);

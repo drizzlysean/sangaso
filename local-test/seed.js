@@ -43,13 +43,24 @@ process.env.FIREBASE_AUTH_EMULATOR_HOST =
     ? `[::1]:${authEndpoint.port || 9099}`
     : `${authEndpoint.hostname}:${authEndpoint.port || 9099}`;
 
+// Admin SDK calls are emulator-only seed operations and bypass Security
+// Rules by design. Client authorization is tested separately in rules-auth.js.
+process.env.FIRESTORE_EMULATOR_HOST =
+  firestoreEndpoint.hostname === '::1'
+    ? `[::1]:${firestoreEndpoint.port || 8080}`
+    : `${firestoreEndpoint.hostname}:${firestoreEndpoint.port || 8080}`;
+
+delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+
 const { initializeApp, getApps } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
+const { getFirestore } = require('firebase-admin/firestore');
 
 if (!getApps().length) {
   initializeApp({ projectId: PROJECT });
 }
 const auth = getAuth();
+const db = getFirestore();
 
 const str = (value) => ({ stringValue: value });
 const bool = (value) => ({ booleanValue: value });
@@ -153,28 +164,45 @@ async function verifyPasswordSignIn(user) {
   }
 }
 
-async function patchDocument(collection, id, fields) {
-  const response = await fetch(`${firestoreBase}/${docPath(collection, id)}`, {
-    method: 'PATCH',
-    redirect: 'error',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields }),
-  });
-  if (!response.ok) {
-    throw new Error(`${collection}/${id}: ${response.status} ${await response.text()}`);
+function fromRestValue(value) {
+  if ('stringValue' in value) return value.stringValue;
+  if ('booleanValue' in value) return value.booleanValue;
+  if ('integerValue' in value) return Number(value.integerValue);
+  if ('doubleValue' in value) return value.doubleValue;
+  if ('nullValue' in value) return null;
+  if ('timestampValue' in value) return new Date(value.timestampValue);
+  if ('arrayValue' in value) {
+    return (value.arrayValue.values || []).map(fromRestValue);
   }
-  return response.json();
+  if ('mapValue' in value) {
+    return Object.fromEntries(
+      Object.entries(value.mapValue.fields || {}).map(([key, item]) => [
+        key,
+        fromRestValue(item),
+      ]),
+    );
+  }
+  throw new Error(`Unsupported REST field value: ${JSON.stringify(value)}`);
+}
+
+function fromRestFields(fields) {
+  return Object.fromEntries(
+    Object.entries(fields).map(([key, value]) => [key, fromRestValue(value)]),
+  );
+}
+
+async function patchDocument(collection, id, fields) {
+  await db.collection(collection).doc(id).set(fromRestFields(fields));
+  return { name: `${collection}/${id}` };
 }
 
 async function listDocuments(collection) {
-  const response = await fetch(
-    `${firestoreBase}/${collectionPath(collection)}?pageSize=100`,
-    { redirect: 'error' },
-  );
-  if (!response.ok) {
-    throw new Error(`list ${collection}: ${response.status} ${await response.text()}`);
-  }
-  return response.json();
+  const snapshot = await db.collection(collection).get();
+  return snapshot.docs.map((doc) => ({
+    id: doc.id,
+    name: `${collection}/${doc.id}`,
+    data: doc.data(),
+  }));
 }
 
 function userFields(user) {
@@ -301,42 +329,37 @@ async function main() {
     console.log(`Firestore seeded services/${spec.id} providerUid=${provider.uid} (${doc.name})`);
   }
 
-  const serviceCheck = await listDocuments('services');
-  const services = serviceCheck.documents || [];
+  const services = await listDocuments('services');
   if (services.length !== serviceSpecs.length) {
     throw new Error(`Expected ${serviceSpecs.length} service docs, found ${services.length}`);
   }
   for (const doc of services) {
-    const fields = doc.fields || {};
-    if (fields.providerId?.stringValue !== provider.uid) {
+    if (doc.data.providerId !== provider.uid) {
       throw new Error(`Service ${doc.name} has a providerId that is not the seeded provider UID`);
     }
   }
 
-  const userCheck = await listDocuments('users');
-  const users = userCheck.documents || [];
+  const users = await listDocuments('users');
   const seededUids = new Set([seeker.uid, provider.uid]);
   for (const doc of users) {
-    if (!seededUids.has(doc.name.split('/').pop())) {
+    if (!seededUids.has(doc.id)) {
       throw new Error(`Unexpected user document in local emulator: ${doc.name}`);
     }
-    if ((doc.fields || {}).isVerified?.booleanValue !== true) {
+    if (doc.data.isVerified !== true) {
       throw new Error(`User document is not verified: ${doc.name}`);
     }
   }
 
-  const profileCheck = await listDocuments('publicProfiles');
-  const profiles = profileCheck.documents || [];
+  const profiles = await listDocuments('publicProfiles');
   if (profiles.length !== 2) {
     throw new Error(`Expected 2 public profile docs, found ${profiles.length}`);
   }
   for (const doc of profiles) {
-    const fields = doc.fields || {};
-    if (!seededUids.has(doc.name.split('/').pop())) {
+    if (!seededUids.has(doc.id)) {
       throw new Error(`Unexpected public profile in local emulator: ${doc.name}`);
     }
     for (const forbidden of ['email', 'phoneNumber', 'address']) {
-      if (forbidden in fields) {
+      if (forbidden in doc.data) {
         throw new Error(`Public profile leaks ${forbidden}: ${doc.name}`);
       }
     }

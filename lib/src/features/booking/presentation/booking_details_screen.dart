@@ -7,7 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../models/booking_model.dart';
 import '../../../services/auth_service.dart';
-import '../../../services/booking_service.dart';
+import 'booking_status_confirmation.dart';
 
 class BookingDetailsScreen extends StatelessWidget {
   final String bookingId;
@@ -43,7 +43,7 @@ class BookingDetailsScreen extends StatelessWidget {
     return '${m[d.month-1]} ${d.day}, ${d.year}  ·  $h:${d.minute.toString().padLeft(2,'0')} $p';
   }
 
-  Future<void> _call(BuildContext ctx, String phone) async {
+  static Future<void> _call(BuildContext ctx, String phone) async {
     final uri = Uri.parse('tel:$phone');
     if (await canLaunchUrl(uri)) await launchUrl(uri);
     else { Clipboard.setData(ClipboardData(text: phone)); if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('Phone copied: $phone'))); }
@@ -145,31 +145,11 @@ class BookingDetailsScreen extends StatelessWidget {
               const SizedBox(height: 10),
 
               // ─── Contact ───
-              if (isProvider && b.seekerName != null || !isProvider && b.providerName != null) ...[
-                _Card(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  _Row(Icons.person_outline_rounded, isProvider ? 'Customer' : 'Provider',
-                    isProvider ? (b.seekerName ?? '') : (b.providerName ?? '')),
-                  if ((isProvider ? b.seekerPhone : b.providerPhone) != null) ...[
-                    const Divider(height: 20),
-                    Row(children: [
-                      ElevatedButton.icon(
-                        onPressed: () => context.push('/chat/$bookingId'),
-                        icon: const Icon(Icons.chat_bubble_outline, size: 16),
-                        label: const Text('Message'),
-                        style: ElevatedButton.styleFrom(minimumSize: const Size(0, 38), padding: const EdgeInsets.symmetric(horizontal: 14)),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: () => _call(context, isProvider ? (b.seekerPhone ?? '') : (b.providerPhone ?? '')),
-                        icon: const Icon(Icons.phone_outlined, size: 16),
-                        label: const Text('Call'),
-                        style: OutlinedButton.styleFrom(minimumSize: const Size(0, 38), padding: const EdgeInsets.symmetric(horizontal: 14)),
-                      ),
-                    ]),
-                  ],
-                ])),
-                const SizedBox(height: 10),
-              ],
+              // Every participant can open the booking chat without phone
+              // numbers. Calling stays available only when trusted booking
+              // data already contains a usable counterpart phone.
+              BookingContactCard(booking: b, isProvider: isProvider),
+              const SizedBox(height: 10),
 
               // ─── Notes ───
               if (b.specialInstructions != null && b.specialInstructions!.isNotEmpty) ...[
@@ -202,6 +182,57 @@ class BookingDetailsScreen extends StatelessWidget {
         },
       ),
     );
+  }
+}
+
+// ─── contact actions ─────────────────────────────────────────────────────────
+
+/// Participant-only contact card.
+///
+/// Messaging depends on booking participation, never on phone fields. Calling
+/// remains opt-in and only appears when a usable counterpart phone is already
+/// available in trusted booking data. Booking creation deliberately does not
+/// copy private phone numbers into the booking document.
+class BookingContactCard extends StatelessWidget {
+  final BookingModel booking;
+  final bool isProvider;
+
+  const BookingContactCard({
+    super.key,
+    required this.booking,
+    required this.isProvider,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final phone = isProvider ? booking.seekerPhone : booking.providerPhone;
+    final hasPhone = phone != null && phone.trim().isNotEmpty;
+
+    return _Card(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      _Row(
+        Icons.person_outline_rounded,
+        isProvider ? 'Customer' : 'Provider',
+        isProvider ? (booking.seekerName ?? 'Customer') : (booking.providerName ?? 'Provider'),
+      ),
+      const SizedBox(height: 10),
+      Row(children: [
+        ElevatedButton.icon(
+          onPressed: () => context.push('/chat/${booking.id}'),
+          icon: const Icon(Icons.chat_bubble_outline, size: 16),
+          label: const Text('Message'),
+          style: ElevatedButton.styleFrom(minimumSize: const Size(0, 38), padding: const EdgeInsets.symmetric(horizontal: 14)),
+        ),
+        if (hasPhone) ...[
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+            onPressed: () => BookingDetailsScreen._call(context, phone),
+            icon: const Icon(Icons.phone_outlined, size: 16),
+            label: const Text('Call'),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 38), padding: const EdgeInsets.symmetric(horizontal: 14)),
+          ),
+        ],
+      ]),
+    ]));
   }
 }
 
@@ -312,22 +343,12 @@ class _ActionBar extends StatelessWidget {
     );
   }
 
-  void _act(BuildContext ctx, BookingStatus next, String msg) async {
-    final ok = await showDialog<bool>(context: ctx, builder: (_) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      title: Text(msg, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-        ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm')),
-      ],
-    ));
-    if (ok == true && ctx.mounted) {
-      try {
-        await ctx.read<BookingService>().updateBookingStatus(b.id, next);
-        if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('Updated to ${next.name}')));
-      } catch (e) {
-        if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: AppColors.error));
-      }
-    }
+  void _act(BuildContext ctx, BookingStatus next, String msg) {
+    confirmBookingStatusUpdate(
+      context: ctx,
+      bookingId: b.id,
+      status: next,
+      message: msg,
+    );
   }
 }

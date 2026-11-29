@@ -2,6 +2,8 @@
 
 // Prints a sanitised snapshot of the LOCAL Firestore emulator documents used
 // by the Android QA workflows. No credentials, tokens, or production access.
+// Admin SDK access is emulator-only and bypasses Security Rules; client
+// authorization is tested separately in rules-auth.js.
 const fs = require('fs');
 const path = require('path');
 
@@ -16,43 +18,35 @@ function assertLocalHttpEndpoint(raw, label) {
   return url;
 }
 
-const base = assertLocalHttpEndpoint(
+const firestoreEndpoint = assertLocalHttpEndpoint(
   process.env.SANGASO_FIRESTORE_EMULATOR_HOST || 'http://127.0.0.1:8080',
   'Firestore emulator host',
-).origin;
+);
+process.env.FIRESTORE_EMULATOR_HOST =
+  firestoreEndpoint.hostname === '::1'
+    ? `[::1]:${firestoreEndpoint.port || 8080}`
+    : `${firestoreEndpoint.hostname}:${firestoreEndpoint.port || 8080}`;
+delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+
+const { initializeApp, getApps } = require('firebase-admin/app');
+const { getFirestore } = require('firebase-admin/firestore');
+
+if (!getApps().length) {
+  initializeApp({ projectId: PROJECT });
+}
+const db = getFirestore();
 
 async function list(collection) {
-  const response = await fetch(
-    `${base}/v1/projects/${PROJECT}/databases/(default)/documents/${collection}?pageSize=100`,
-  );
-  if (!response.ok) {
-    throw new Error(`${collection}: ${response.status} ${await response.text()}`);
-  }
-  return (await response.json()).documents || [];
-}
-
-function decode(value) {
-  if (!value || typeof value !== 'object') return null;
-  if ('stringValue' in value) return value.stringValue;
-  if ('booleanValue' in value) return value.booleanValue;
-  if ('integerValue' in value) return Number(value.integerValue);
-  if ('doubleValue' in value) return value.doubleValue;
-  if ('nullValue' in value) return null;
-  if ('timestampValue' in value) return value.timestampValue;
-  if ('arrayValue' in value) return (value.arrayValue.values || []).map(decode);
-  if ('mapValue' in value) {
-    return Object.fromEntries(
-      Object.entries(value.mapValue.fields || {}).map(([key, item]) => [key, decode(item)]),
-    );
-  }
-  return value;
+  const snapshot = await db.collection(collection).get();
+  return snapshot.docs.map((doc) => ({
+    name: `${collection}/${doc.id}`,
+    fields: doc.data(),
+  }));
 }
 
 function plain(doc) {
   const id = doc.name.split('/').pop();
-  return { id, ...Object.fromEntries(
-    Object.entries(doc.fields || {}).map(([key, value]) => [key, decode(value)]),
-  ) };
+  return { id, ...(doc.fields || {}) };
 }
 
 function byId(docs, id) {
