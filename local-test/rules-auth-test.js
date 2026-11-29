@@ -151,6 +151,15 @@ async function adminStatus(id) {
   return doc.exists ? doc.data().status : null;
 }
 
+async function resetRuleFixtures(ids) {
+  for (const id of ids) {
+    const ref = db.collection('bookings').doc(id);
+    const messages = await ref.collection('messages').get();
+    await Promise.all(messages.docs.map((message) => message.ref.delete()));
+    await ref.delete();
+  }
+}
+
 async function main() {
   const credentials = JSON.parse(fs.readFileSync(CREDENTIALS_FILE, 'utf8'));
   const seeker = await signIn(credentials.seeker.email, credentials.seeker.password);
@@ -161,6 +170,15 @@ async function main() {
   const cancelId = 'rules-cancel-001';
   const messageId = 'rules-messages-001';
   const createId = 'rules-create-001';
+
+  // The harness is repeatable: only its own fixed fixture ids are removed.
+  await resetRuleFixtures([
+    lifecycleId,
+    cancelId,
+    messageId,
+    createId,
+    'rules-create-denied',
+  ]);
 
   await Promise.all([
     adminWriteBooking(lifecycleId, bookingFields({
@@ -187,6 +205,9 @@ async function main() {
     await firestoreRequest('GET', `bookings/${lifecycleId}`, provider.token));
   record('unrelated account cannot read booking', 403,
     await firestoreRequest('GET', `bookings/${lifecycleId}`, unrelated.token));
+  record('missing booking read is denied (null resource.data)', 403,
+    await firestoreRequest('GET', 'bookings/missing-booking-rules-check', seeker.token),
+    'firestore.rules:355-358; client must query by document id instead');
 
   const now = new Date().toISOString();
   record('provider can accept requested booking', 200,

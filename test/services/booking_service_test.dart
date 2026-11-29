@@ -62,6 +62,53 @@ void main() {
       expect(booking.price, 250);
     });
 
+    test('createBooking succeeds when direct booking reads are denied',
+        () async {
+      const bookingReadDeniedRules = '''
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{userId} {
+      allow read, write: if true;
+    }
+    match /publicProfiles/{profileId} {
+      allow read, write: if true;
+    }
+    match /bookings/{bookingId} {
+      allow read: if false;
+      allow write: if true;
+    }
+  }
+}''';
+      final rulesFirestore =
+          FakeFirebaseFirestore(securityRules: bookingReadDeniedRules);
+      await rulesFirestore.collection('users').doc('seeker-1').set({
+        'id': 'seeker-1',
+        'displayName': 'Jane Seeker',
+        'isBanned': false,
+        'isSuspended': false,
+      });
+      await rulesFirestore.collection('publicProfiles').doc('provider-1').set({
+        'role': 'provider',
+        'displayName': 'David Provider',
+        'kycApproved': true,
+        'isBanned': false,
+        'isSuspended': false,
+      });
+
+      // A direct doc(id).get() would throw under bookingReadDeniedRules. The
+      // idempotency lookup must use a query so first-time creation succeeds.
+      final id = await FirebaseBookingService(firestore: rulesFirestore)
+          .createBooking(
+            seekerId: 'seeker-1',
+            providerId: 'provider-1',
+            serviceType: 'Plumbing',
+            scheduledTime: DateTime(2026, 10, 20, 9, 30),
+            address: '12 Nakonde Road',
+            price: 250,
+          );
+      expect(id, isNotEmpty);
+    });
+
     test('createBooking does not create client-owned notifications', () async {
       final bookingService = FirebaseBookingService(firestore: firestore);
 

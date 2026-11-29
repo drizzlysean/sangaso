@@ -71,10 +71,21 @@ class FirebaseBookingService implements BookingService {
     var id = const Uuid().v5(
         '6ba7b811-9dad-11d1-80b4-00c04fd430c8', fingerprint);
 
-    final existing = await _firestore.collection('bookings').doc(id).get();
-    if (existing.exists && existing.data()!.containsKey('status')) {
+    // Query by document id instead of reading the document directly. A direct
+    // get() on a not-yet-created booking is denied by firestore.rules:355-358
+    // because resource.data is null; a query only evaluates rules for documents
+    // that actually exist.
+    final existingQuery = await _firestore
+        .collection('bookings')
+        .where(FieldPath.documentId, isEqualTo: id)
+        .limit(1)
+        .get();
+    final existingData =
+        existingQuery.docs.isEmpty ? null : existingQuery.docs.first.data();
+    if (existingData != null && existingData.containsKey('status')) {
+      final status = existingData['status'];
       final activeStatuses = {'requested', 'accepted', 'inProgress'};
-      if (activeStatuses.contains(existing.data()!['status'])) {
+      if (activeStatuses.contains(status)) {
         return id;
       }
       // Previous identical request reached a terminal state - new booking.
