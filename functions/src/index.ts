@@ -6,6 +6,11 @@ import {
   onDocumentUpdated,
   onDocumentWritten,
 } from 'firebase-functions/v2/firestore';
+import {
+  getRecipientTokens,
+  isValidNotification,
+  sendNotificationToTokens,
+} from './notification_sender';
 
 admin.initializeApp();
 
@@ -61,6 +66,47 @@ function notificationPayload(input: {
     createdAt: FieldValue.serverTimestamp(),
   };
 }
+
+/**
+ * Trusted backend sender for newly created notifications. Token reads remain
+ * owner-scoped in Firestore rules and token writes remain owner-scoped in the
+ * client before reaching this trusted path.
+ */
+export const onNotificationCreated = onDocumentCreated(
+  'notifications/{notificationId}',
+  async (event) => {
+    const snapshot = event.data;
+    if (!snapshot) return;
+
+    const notification = snapshot.data();
+    if (!isValidNotification(notification)) {
+      console.warn('Ignoring malformed Sangaso notification', {
+        notificationId: event.params.notificationId,
+      });
+      return;
+    }
+
+    const result = await sendNotificationToTokens({
+      messaging: admin.messaging(),
+      tokens: await getRecipientTokens(db, notification.userId),
+      notification,
+      idempotencyKey: event.params.notificationId,
+      firestore: db,
+    });
+
+    console.log(
+      JSON.stringify({
+        notificationId: event.params.notificationId,
+        type: notification.type,
+        sent: result.sent,
+        duplicate: result.duplicate,
+        sentCount: result.sentCount,
+        failedCount: result.failedCount,
+        staleTokenCount: result.staleTokenCount,
+      }),
+    );
+  },
+);
 
 /**
  * Admin-only claim and moderation writer.
