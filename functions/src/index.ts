@@ -1,4 +1,5 @@
 import * as admin from 'firebase-admin';
+import { FieldValue } from 'firebase-admin/firestore';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import {
   onDocumentCreated,
@@ -57,7 +58,7 @@ function notificationPayload(input: {
     type: input.type,
     relatedId: input.relatedId,
     isRead: false,
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp(),
   };
 }
 
@@ -90,7 +91,7 @@ export const setUserClaims = onCall(async (request): Promise<{ ok: true }> => {
   const target = await admin.auth().getUser(uid);
   const claims: Record<string, unknown> = { ...(target.customClaims ?? {}) };
   const userUpdate: Record<string, unknown> = {
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
   };
 
   if ('role' in patch) {
@@ -148,7 +149,7 @@ export const syncPublicProfile = onDocumentWritten('users/{uid}', async (event) 
       kycApproved: data.kycApproved === true,
       isBanned: data.isBanned === true,
       isSuspended: data.isSuspended === true,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true },
   );
@@ -159,7 +160,7 @@ export const onBookingCreated = onDocumentCreated('bookings/{bookingId}', async 
   const snapshot = event.data;
   if (!snapshot) return;
   const booking = snapshot.data();
-  if (!booking.providerId) return;
+  if (!booking || !booking.providerId) return;
 
   await db.collection('notifications').add(
     notificationPayload({
@@ -178,7 +179,7 @@ export const onBookingStatusChanged = onDocumentUpdated('bookings/{bookingId}', 
   if (!change) return;
   const before = change.before.data();
   const after = change.after.data();
-  if (before.status === after.status) return;
+  if (!before || !after || before.status === after.status) return;
 
   const bookingId = event.params.bookingId;
   let payload: ReturnType<typeof notificationPayload> | null = null;
@@ -243,7 +244,7 @@ export const onMessageCreated = onDocumentCreated(
     const snapshot = event.data;
     if (!snapshot) return;
     const message = snapshot.data();
-    if (!message.receiverId || !message.text) return;
+    if (!message || !message.receiverId || !message.text) return;
 
     await db.collection('notifications').add(
       notificationPayload({
@@ -262,7 +263,7 @@ export const onReviewCreated = onDocumentCreated('reviews/{reviewId}', async (ev
   const snapshot = event.data;
   if (!snapshot) return;
   const review = snapshot.data();
-  if (!review.providerId) return;
+  if (!review || !review.providerId) return;
 
   await db.collection('notifications').add(
     notificationPayload({
