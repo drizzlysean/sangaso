@@ -254,6 +254,60 @@ test('chat participant can send a message to the other participant', async () =>
   }));
 });
 
+function serviceDoc(id, providerId, extra = {}) {
+  const now = Timestamp.now();
+  return {
+    id,
+    providerId,
+    name: 'IT Support',
+    description: 'QA service',
+    category: 'IT Support',
+    price: 1300,
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
+    ...extra,
+  };
+}
+
+test('provider can create a service without imageUrls', async () => {
+  await seed((db) => db.collection('users').doc('provider1').set(userDoc('provider1', 'provider')));
+  const db = env.authenticatedContext('provider1', { email: 'provider1@example.com' }).firestore();
+  await assertSucceeds(db.collection('services').doc('service-new').set(serviceDoc('service-new', 'provider1')));
+});
+
+test('provider can create a service with an empty imageUrls list', async () => {
+  await seed((db) => db.collection('users').doc('provider1').set(userDoc('provider1', 'provider')));
+  const db = env.authenticatedContext('provider1', { email: 'provider1@example.com' }).firestore();
+  await assertSucceeds(db.collection('services').doc('service-new').set(
+    serviceDoc('service-new', 'provider1', { imageUrls: [] }),
+  ));
+});
+
+test('provider can create a service with a valid https image URL', async () => {
+  await seed((db) => db.collection('users').doc('provider1').set(userDoc('provider1', 'provider')));
+  const db = env.authenticatedContext('provider1', { email: 'provider1@example.com' }).firestore();
+  await assertSucceeds(db.collection('services').doc('service-new').set(
+    serviceDoc('service-new', 'provider1', { imageUrls: ['https://example.com/photo.jpg'] }),
+  ));
+});
+
+test('provider cannot create a service with a non-https image URL', async () => {
+  await seed((db) => db.collection('users').doc('provider1').set(userDoc('provider1', 'provider')));
+  const db = env.authenticatedContext('provider1', { email: 'provider1@example.com' }).firestore();
+  await assertFails(db.collection('services').doc('service-new').set(
+    serviceDoc('service-new', 'provider1', { imageUrls: ['http://example.com/photo.jpg'] }),
+  ));
+});
+
+test('provider cannot create a service whose id field does not match its document id', async () => {
+  await seed((db) => db.collection('users').doc('provider1').set(userDoc('provider1', 'provider')));
+  const db = env.authenticatedContext('provider1', { email: 'provider1@example.com' }).firestore();
+  await assertFails(db.collection('services').doc('service-new').set(
+    serviceDoc('different-id', 'provider1'),
+  ));
+});
+
 test('chat participant cannot spoof a third-party message recipient', async () => {
   await seed(async (db) => {
     await db.collection('users').doc('seeker1').set(userDoc('seeker1'));

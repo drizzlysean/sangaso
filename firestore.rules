@@ -95,12 +95,38 @@ function isOptionalTimestamp(data, field) {
   return !(field in data) || data[field] == null || data[field] is timestamp;
 }
 
+function isBoundedUrl(value, maxLen) {
+  return value is string
+    && value.size() <= maxLen
+    && (value.matches('^https://.*') || value == '');
+}
+
+// Firestore rules Lists do not implement all(); validate each possible index
+// with short-circuiting so the check is bounded and works on the deployed
+// rules engine. maxCount is 20 for services.
 function isBoundedUrlList(value, maxCount, maxLen) {
   return value is list
     && value.size() <= maxCount
-    && value.all(url, url is string
-      && url.size() <= maxLen
-      && (url.matches('^https://.*') || url == ''));
+    && (value.size() < 1 || isBoundedUrl(value[0], maxLen))
+    && (value.size() < 2 || isBoundedUrl(value[1], maxLen))
+    && (value.size() < 3 || isBoundedUrl(value[2], maxLen))
+    && (value.size() < 4 || isBoundedUrl(value[3], maxLen))
+    && (value.size() < 5 || isBoundedUrl(value[4], maxLen))
+    && (value.size() < 6 || isBoundedUrl(value[5], maxLen))
+    && (value.size() < 7 || isBoundedUrl(value[6], maxLen))
+    && (value.size() < 8 || isBoundedUrl(value[7], maxLen))
+    && (value.size() < 9 || isBoundedUrl(value[8], maxLen))
+    && (value.size() < 10 || isBoundedUrl(value[9], maxLen))
+    && (value.size() < 11 || isBoundedUrl(value[10], maxLen))
+    && (value.size() < 12 || isBoundedUrl(value[11], maxLen))
+    && (value.size() < 13 || isBoundedUrl(value[12], maxLen))
+    && (value.size() < 14 || isBoundedUrl(value[13], maxLen))
+    && (value.size() < 15 || isBoundedUrl(value[14], maxLen))
+    && (value.size() < 16 || isBoundedUrl(value[15], maxLen))
+    && (value.size() < 17 || isBoundedUrl(value[16], maxLen))
+    && (value.size() < 18 || isBoundedUrl(value[17], maxLen))
+    && (value.size() < 19 || isBoundedUrl(value[18], maxLen))
+    && (value.size() < 20 || isBoundedUrl(value[19], maxLen));
 }
 
 // Email syntax is already enforced by Firebase Auth. Rules only bound the
@@ -360,9 +386,9 @@ service cloud.firestore {
     }
 
     match /publicProfiles/{userId} {
-      // Explicitly public, non-PII projection maintained by the backend.
+      // Explicitly public, non-PII projection maintained by the trusted backend (Admin SDK).
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
     match /services/{serviceId} {
