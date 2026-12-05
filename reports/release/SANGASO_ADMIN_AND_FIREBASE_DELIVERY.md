@@ -184,3 +184,15 @@ otificationOutbox; QA-only, no production data touched)
 - **Scheduling:** optionally create cPanel Cron Jobs job (above) with env/secret handled out-of-band; verify first run + `notificationOutbox` draining; **no secret in Git/public/logs.** (Not performed; not a blocker for current inline delivery.)
 - **Confirm trial end date** in Google Cloud Billing; optionally set budget.
 - **Optional** mobile trusted-notification + `/v1/profile/sync` wiring (recommendation only; not applied; no duplicate).
+
+---
+
+## 2026-12-05 — Notification automation + mobile event integration
+
+**Detailed deliverable:** `app/reports/release/SANGASO_NOTIFICATION_AND_MOBILE_INTEGRATION.md`.
+- **Priority 1 (worker):** `dist/worker-cli.js` inspected; `* * * * *`, `SANGASO_WORKER_BATCH` 1..200 default 50; `SANGASO_FB_SA_PATH`,`SANGASO_FIREBASE_PROJECT_ID`,`NODE_ENV`,`SANGASO_WORKER_BATCH`,`LOG_LEVEL`; **no `.env`, no dotenv, Passenger env not inherited to cron (NOT VERIFIED), `SANGASO_WORKER_SECRET` only HTTP + cannot read; no `.env`; no SSH**; cPanel Cron UI available + `No Cron Jobs`; **production cron NOT created; BLOCKED**; secure wrapper/external-worker recommended; **no secret in cron/Git/logs**; `processOutboxBatch` reused; retry/idempotency 14/14. No production customer notified. **Worker-cli live NOT TESTED.**
+- **Priority 2 (mobile):** full booking+profile inspected; **A preferred; B fallback**; reuse `/v1/bookings`,`/v1/bookings/:id/status`,`notify-created`,`/v1/messages/:id/notify`,`/v1/reviews/:id/notify`,`/v1/profile/sync`; trusted backend re-reads/validates/participant + deterministic IDs + `Idempotency-Key` + no duplicate; **implemented additive `notify-created` + `/v1/profile/sync`**; **publicProfiles not client-writable; no CF; no second engine; preserve booking/cancel/chat/review**; **full Option A NOT applied; Flutter NOT TESTED (no SDK/dart; no device); not redeployed.**
+- **Priority 3:** **no Cloud Functions; don't deploy `onNotificationCreated`/old `setUserClaims`/booking-message-review triggers/`adminApi`; cPanel authoritative; any CF needs specific event-trigger justification + shared idempotency; `syncPublicProfile`-only owner-approved option noted.**
+- **Priority 4 (FCM):** **NOT TESTED**; QA plan; real registered test device token; in-app vs push distinguished; no claim on in-app/API-only.
+- **Priority 5 (billing):** Blaze + $300; **trial expiry NOT TESTED; budgets 50/80/100% NOT configured (owner approval); alerts not hard caps; no paid/payment.**
+- **Testing:** backend build PASS; 102/102; outbox 14/14; rules PASS; website PASS; **Flutter BLOCKED**. No production data deleted; no production customer notified; no repeated bootstrap; owner `super_admin` preserved.
