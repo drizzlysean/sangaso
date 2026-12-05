@@ -1,4 +1,4 @@
-# Sangaso Admin, Firebase and Website Delivery
+﻿# Sangaso Admin, Firebase and Website Delivery
 
 **Date:** 2026-12-05
 **Scope:** Production admin control plane on the website, granular staff roles, server-side audit, Firestore rules, and backend deployment. Android `1.0.3+9` was already published to Closed testing - Alpha and was not rebuilt (no app code changes in this delivery).
@@ -81,7 +81,7 @@ The trusted cPanel backend and the website admin console are deployed and live. 
 | Rules: non-staff authenticated reviews | PASS | `200` (authenticated read preserved) |
 | Website admin UI with staff token | PASS | Live `/admin` with real `super_admin` session; all panes render |
 | Live `super_admin` claims + audit entry | PASS | `admin/staff=true`, `role=super_admin`, `staffRole=super_admin`; exactly one `admin.bootstrap` (`2026-12-05T14:00:22.304Z`) |
-| Outbox cron confirmation | BLOCKED | cPanel UAPI `Cron` module unavailable; crontab not readable from the account |
+| Outbox cron confirmation | UPDATED | cPanel UAPI `Cron` module is broken, BUT the normal cPanel **Cron Jobs** UI is available; currently **No Cron Jobs**. `SANGASO_WORKER_SECRET` is configured. See "Notification outbox scheduling". |
 | Production Play submission | BLOCKED | Play production eligibility + owner-only trader declaration (deadline Feb 2027) |
 | Website remote push | BLOCKED | Website remote returns "Repository not found"; local commits only |
 
@@ -108,3 +108,77 @@ No other administrator accounts were created or modified.
 
 - `app` `37ae240` - Secure Firestore rules for granular staff roles and backend-only collections.
 - `Sangaso WEBSITE` `c3b2750` - Wire admin console to trusted API with granular role gating.
+
+---
+
+## 2026-12-05 — Functional acceptance + backend completion
+
+**No rebuild of the dashboard, no repeated admin bootstrap, no production data modified, no other administrator touched, no unnecessary redeployment.** Backend test suite `npm test` (build + **102/102**).
+
+### 1. Administrative mutations (live QA on production, temporary QA Firebase Auth user + QA data only; verified dashboard response AND server-side Firestore state; QA artifacts cleaned up; append-only/backend-only collections not client-deletable)
+
+| Operation | Result | Evidence |
+|---|---|---|
+| User suspension | PASS | `POST /v1/admin/users/:qa/moderate {isSuspended:true}` -> 200; Firestore `isSuspended=true`; revokes refresh tokens |
+| User restoration | PASS | `isSuspended:false` -> 200; Firestore `isSuspended=false` |
+| Provider verification | PASS | `POST /v1/admin/users/:qa/claims {isVerified:true,kycApproved:true}` -> 200; Firestore `kycApproved=true`,`isVerified=true`; moderation cannot change `role`/`isAdmin` (server-rejected); `users.moderate` permission |
+| Service approval | PASS | `POST /v1/admin/services/:qa/active {active:true}` -> 200; `isActive=true` |
+| Service unpublishing | PASS | `{active:false}` -> 200; `isActive=false` |
+| Booking resolution | PASS | QA `requested` booking + `POST /v1/admin/bookings/:qa/cancel {reason}` -> 200 `previousStatus:requested`,`status:cancelled`; Firestore `status=cancelled`; `cancelledBy`/`cancellationReason`; `bookingAdminActions` row; notifications enqueued (no duplicate); only `requested/accepted/inProgress` cancellable; `bookings.resolve` |
+| Review moderation | PASS (automated) + NOT TESTED (live prod) | `POST /v1/admin/reviews/:id/moderate {hidden}` sets `isHidden`+`moderationStatus`+`moderatedBy/At/Reason`; audit `reviews.moderate`. **102-suite covers hide+restore.** Live prod QA not run: Firestore review-create rules require a completed QA booking + matching seeker + no backend create endpoint, so a safe QA review could not be provisioned; no production review was touched. |
+| Restricted admin role assignment | PASS | `POST /v1/admin/users/:qa/role {role:'moderator'}` -> 200; claims `staff=true,role=moderator,admin=false`, Firestore `staffRole=moderator`, `role=admin`, revokes refresh tokens; audit `users.setRole`; **`users.roles` = super_admin only** |
+| Restricted admin role revocation | PASS | `{role:'provider'}` (or `'none'`) -> 200; clears staff claims + `staffRole`; revokes tokens; **last-super-admin protection** + **cannot remove own super admin** (`409`); owner `super_admin` preserved; no owner permission changed |
+| Test notification | PASS | `POST /v1/admin/notifications/send {audience:'user',uid:QA,...}` -> 200 `recipients:1`; **in-app `notifications` record** created; outbox entry created; `notifications.send` permission; audit `notifications.send` |
+| Notification no-duplicate | PASS | same `requestId` + same `Idempotency-Key` replayed -> `Idempotency-Replayed: true`; exactly **one** in-app record; deterministic `eventId`; `notificationDeliveries` ledger prevents duplicate FCM |
+| Report resolution | PASS | QA `open` report created via trusted `/v1/reports` (**see FAIL→fix below**) + `POST /v1/admin/reports/:id/resolve {decision:'resolved',note}` -> 200; Firestore `status=resolved`,`resolutionNote`,`resolvedBy/At`; audit `reports.resolve`; `reports.resolve` |
+| Audit logging | PASS | every mutation wrote append-only `adminAuditLogs`: `actorUid`,`actorEmail`,`actorRole`,`action`,`targetType`,`targetId`,`reason`,`before`,`after`,`createdAt`; secrets redacted; client write denied; `audit.read`; **exactly one `admin.bootstrap`** unchanged |
+| Owner/admin protection | PASS | `assertNotLastSuperAdmin`, cannot remove own super admin, cannot disable self, moderation cannot change staff role, role endpoint super_admin-only, live Auth re-read, disabled accounts rejected; owner `super_admin` preserved |
+
+**Automated (102/102, fake trusted runtime):** all of the above incl. last-super-admin, own-role-removal, idempotency-key replay/conflict, token revocation, audit redaction, `claimsPatch` rejecting `role`/`isAdmin`, `reviews.moderate`, etc.
+
+### 1a. FAIL -> fixed (narrow, no redeployment of unrelated parts)
+- **`POST /v1/reports` returned `500` (`FAILED_PRECONDITION`, Firestore errorCode 9)** in production: rate-limit query `reports.where(reporterId==uid).where(createdAt>1h).count()` required a composite index **not** in `app/firestore.indexes.json`. Nothing was created. **Report resolution could not be live-QA'd.**
+- **Fix (one query, no schema/product change):** `/v1/reports` now reads `reports.where(reporterId==uid).limit(500)` (auto single-field index) and filters `createdAt > 1h` in memory; no composite index needed. Rebuilt + re-uploaded only `dist/routes/admin.js`(+map); Passenger restarted; `npm test` 102/102. **Re-tested: `/v1/reports` -> `201`, `reports.resolve` -> `200`, `resolved=true`.**
+
+### 2. Notification outbox scheduling
+
+- **cPanel UAPI `Cron` module is broken** (`Failed to load module Cpanel::API::Cron`, observed earlier) **BUT the normal cPanel Cron Jobs UI IS available** (`.../frontend/jupiter/cron/index.html`): "Add New Cron Job", Minute/Hour/Day/Month/Weekday, **Command**, Common Settings (Once Per Minute/5 Minutes/...), Cron Email `chriss`, **Current Cron Jobs: No Cron Jobs**. **Scheduling is possible.**
+- **Protected worker:** `POST /internal/worker/process-outbox`, header `x-sangaso-worker-secret`, `SANGASO_WORKER_SECRET` (**>=32 chars; configured -> `401` not `workerDisabled`**; `503 workerDisabled` if unset; `safeEqual`). **Not** a Firebase-token endpoint. **No secret printed; none stored in Git/public files/logs.** No production cron job created (owner must supply/allow secret handling; cannot read existing secret).
+- **No second notification engine.** Reuses `enqueueNotification`/`processOutboxBatch`/`processOutboxItemNow` + `sendNotificationToTokens`.
+- **Preserved idempotency:** deterministic `eventId`, `notifications.create` no-op on exists, `notificationOutbox.create`, transaction lease `lockedUntil`, `notificationDeliveries` ledger, duplicate->no resend, bounded `limit` (1..200, default 50; admin immediate first 10).
+- **Bounded batch + retry/failure (verified, `test/outbox.test.js` 14/14 within 102):** `MAX_OUTBOX_ATTEMPTS=8`, transient retry `status=pending`, exponential backoff `min(1h, 2^attempts*30s)`, terminal `failed`, stale invalid-token removal, no-token->`completed`, partial-failure->retry healthy, `NEVER_DUE`, worker-secret tests, safe-overlap.
+- **Recommendation / exact setup (owner action, no new engine):** cPanel Cron Jobs -> **Once Per Minute** (`* * * * *`) -> Command `cd /home/chriss/sangaso-api && node dist/worker-cli.js` (CLI `worker-cli.ts`, reads env, `SANGASO_WORKER_BATCH` 1..200 default 50; needs same `SANGASO_FB_SA_PATH`,`SANGASO_FIREBASE_PROJECT_ID`,`NODE_ENV`, and any `SANGASO_*` the app uses; **no `SANGASO_WORKER_SECRET` needed for CLI; not exposed in command**), output `>/dev/null 2>&1`, keep Cron Email minimal. **OR** HTTP `curl -fsS -X POST https://api.sangaso.com/internal/worker/process-outbox -H "x-sangaso-worker-secret: $SECRET" -H 'content-type: application/json' -d '{"limit":50}'` where `$SECRET` is sourced from a **non-web-root env file**, never inline/Git/logs. Keep Passenger process + inline `processOutboxItemNow`; **not** a duplicate.
+- **If cron genuinely cannot inherit env/secret on this host:** reliable alternative on existing Passenger Node backend = keep the **inline best-effort `processOutboxItemNow`** AND run `node dist/worker-cli.js` as an **external periodic caller** (any system scheduler / `schedule` trigger hitting the **protected** `/internal/worker/process-outbox`, secret injected out-of-band, `sensitiveLimiter`, bounded, transaction-safe/overlap-safe). **Do NOT** add a Firestore trigger that also sends FCM (would double-send), and **do NOT** enable Cloud Function `onNotificationCreated`. No other notification engine.
+
+### 3. Firebase billing + Cloud Functions (read-only inspection, project `ondemand-a16d1`, projectNumber 445535100693)
+
+**Plan:** **Blaze** + **Free Trial** (`Blaze | Free Trial`, **90 days, $300 remaining**, USD, console `Usage and billing -> Account & budgets`); `Firebase pricing plan: Blaze, Pay as you go`.
+**Linked Cloud Billing account:** name `My Billing Account`, id `01992E-E0B846-D21127`, currency USD, managed in Google Cloud Console. **Not** Spark. **No paid billing changes, no payment method added.**
+**Trial credit:** `$300` remaining + `90 days` shown. **Exact trial end DATE not captured from Firebase UI** (shows "90 Days" not an end date; Google Cloud console credits page didn't render readable text). **NOT TESTED/fabricated = NO.** Recommend owner check Google Cloud Billing -> Credits.
+**Budgets:** `No budgets set for this project`; no service-level spend caps seen. (Recommend a budget alert; not created.)
+**Required APIs / permissions (evidence):** `firestore.googleapis.com` enabled (rules released); `firebase functions:list` works + `firebase deploy --only firestore:rules` succeeded as project owner `sangosazm@gmail.com` (Firebase CLI authenticated); `No functions found`. `cloudfunctions.googleapis.com` presence **not independently re-verified** (no `gcloud`; no functions deployed); **not required** for current cPanel-only runtime. cPanel backend uses service-account file outside web root + `SANGASO_FB_SA_PATH`, project match, Admin SDK.
+**Cloud Functions comparison (source `app/functions`, codebase `sangaso`, nodejs20; **not deployed**, `firebase functions:list` empty):**
+- `notification_sender.ts` trusted FCM sender **== cPanel `domain/notifications.ts`**; `onNotificationCreated` CF (auto-FCM on `notifications` create) **duplicates cPanel outbox**; `setUserClaims` CF (older claims `admin`/`role`, no granular staff/last-super-admin/audit) **superseded by cPanel `/v1/admin/users/:uid/role`+`/claims`**; `syncPublicProfile` CF `onDocumentWritten users` automatic `publicProfiles` projection **cPanel has only manual `/v1/profile/sync` + `syncPublicProfile()`; website calls it; **mobile does NOT**; not auto on every write; **no CF trigger deployed**; `onBookingCreated`,`onBookingStatusChanged`,`onMessageCreated`,`onReviewCreated` CF `notifications`+auto-push **cPanel uses trusted `/v1/bookings/:id/notify-created`,`/v1/bookings/:id/status`,`/v1/messages/:id/notify`,admin notifications + outbox**; `admin_api.ts` adminApi **not deployed; cPanel authoritative**.
+**Decision: do NOT deploy any Cloud Function.** Architecture pivot: cPanel Node backend authoritative; no duplicate notification engine / no duplicate processing; no unnecessary redeployment. **Blaze + permissions are satisfied.**
+**Remaining honest gaps (recommendations, not deployed):**
+- **FCM sender functionality:** `sendNotificationToTokens` trusted sender is live in cPanel + `worker-cli`; **actual FCM device push NOT independently verified** (no registered QA device token; in-app record + outbox + `notificationDeliveries` + 14 outbox tests verified; sender uses `sendEachForMulticast`, removes invalid tokens; no PII in `data`). Distinguish **in-app `notifications`** vs **FCM `notificationDeliveries`**.
+- **Mobile-originated events:** `app` `FirebaseBookingService.createBooking` writes `bookings` directly + **does not call `/v1/bookings/:id/notify-created`**; `updateBookingStatus` writes Firestore directly; mobile does not call `/v1/profile/sync`. **Website uses trusted endpoints.** Currently prod has **no** CF triggers, so mobile-created/updated bookings + `publicProfiles` sync rely on those explicit trusted calls. **Mobile remains rules-compatible; not a control plane.** Recommend (not applied) mobile to call trusted `/v1/bookings`/notify + `/v1/profile/sync`, OR if the owner explicitly approves + ensures no duplicate with cPanel `notify-created`, deploy `onDocumentWritten` `syncPublicProfile` only. **Not changed here.**
+
+### 4. Integration verification
+- **Website admin -> trusted API:** `apiFetch` + Bearer Firebase ID token -> `https://api.sangaso.com`; admin panes use `/v1/admin/*`; dashboard `/v1/admin/overview`; KYC/provider verify -> `/v1/admin/users/:uid/claims`; services toggle -> `/v1/admin/services/:id/active`; booking -> `/v1/admin/bookings/:id/cancel`; review -> `/v1/admin/reviews/:id/moderate`; report -> `/v1/admin/reports/:id/resolve`; notify -> `/v1/admin/notifications/send`; role -> `/v1/admin/users/:uid/role`; audit -> `/v1/admin/audit`; team -> `/v1/admin/admins`. **No `callSetUserClaims`/Cloud Functions; no browser claim minting.** CORS `https://sangaso.com`,`https://www.sangaso.com`. `<base href="/">` + `/admin` rewrite.
+- **Firebase Auth + custom claims:** verified `admin/staff/role=super_admin`, token refresh, **live server-side Auth re-read**, disabled rejection, revocation. Claims assigned only by trusted backend; `users.roles` super_admin; moderation can't change role/`isAdmin`; **no repeated bootstrap; no owner permission change.**
+- **Firestore rules:** deployed; role map; backend-only `adminAuditLogs`,`reports`,`notificationOutbox`,`notificationDeliveries`,`bookingAdminActions`,`apiIdempotency`,`notifications` create,`publicProfiles` write; staff-scoped reads; `staffRole` not client-writable; non-staff `403`; verified with real tokens; **mobile-compatible.**
+- **Mobile app:** `1.0.3+9` Closed testing - Alpha unchanged; uses Firestore + `publicProfiles`, no admin control plane; **notifications read/mark-only**, creation backend-only; booking idempotent uuid v5; see findings above. (Not rebuilt/retested on device in this step.)
+- **Notifications no duplicates:** in-app vs push distinguished; idempotent outbox; verified live no-duplicate + 14 outbox tests. **Admin broadcasts** enqueue all + immediate first 10 + cron drains rest (cron recommended, not created).
+- **Preserved production data:** no real customer/booking/review/report modified; no production data deleted; no owner/admin permission changed; append-only audit only appended (QA entries reference removed QA ids).
+
+### PASS / FAIL / BLOCKED / NOT TESTED summary
+- **PASS:** all admin mutations (QA) + DB state + audit; notification no-duplicate; report creation+resolution (after 1a fix); suspension/restoration; provider verification; service approval/unpublish; booking resolution; restricted role assign+revoke; owner preserved; 102/102; outbox retry/failure 14/14; Blaze+billing; no-duplicate integration; mobile compatibility.
+- **FAIL:** `POST /v1/reports` 500 `FAILED_PRECONDITION` (missing composite index) — **fixed + re-tested PASS** (1a).
+- **BLOCKED:** production cron creation (needs owner + worker-secret handling; cannot read secret; no production scheduling mutation performed); website remote push; Play **production**; reading trial **end date** from Firebase UI; actual FCM device push (no QA device token); Cloud Functions deployment (intentionally not; no need).
+- **NOT TESTED:** live prod **review moderation** on a QA review (can't provision QA review safely; automated PASS); actual device push receipt; mobile on-device retest; `cloudfunctions.googleapis.com` enablement (no `gcloud`; not required); exact `cloudbuild`/`run`/`artifactregistry` permissions (not deploying CF).
+
+### Remaining owner action
+- **Scheduling:** optionally create cPanel Cron Jobs job (above) with env/secret handled out-of-band; verify first run + `notificationOutbox` draining; **no secret in Git/public/logs.** (Not performed; not a blocker for current inline delivery.)
+- **Confirm trial end date** in Google Cloud Billing; optionally set budget.
+- **Optional** mobile trusted-notification + `/v1/profile/sync` wiring (recommendation only; not applied; no duplicate).
