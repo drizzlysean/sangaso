@@ -1,4 +1,7 @@
+﻿import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:http/http.dart' as http;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -9,7 +12,7 @@ import 'auth_email_service.dart';
 
 /// Outcome of a Google sign-in attempt.
 enum GoogleSignInOutcome {
-  /// An existing account was signed in (returning user — no consent gate).
+  /// An existing account was signed in (returning user â€” no consent gate).
   signedIn,
 
   /// A brand-new Google account needs explicit consent before the
@@ -244,6 +247,7 @@ class FirebaseAuthService extends AuthService {
         },
         SetOptions(merge: true),
       );
+      await syncProfile();
       _cachedUser = userModel;
     } else {
       _cachedUser = await getCurrentUserModel();
@@ -370,5 +374,29 @@ class FirebaseAuthService extends AuthService {
   void setCurrentUser(UserModel user) {
     _cachedUser = user;
     notifyListeners();
+  }
+
+  /// Rebuild the trusted non-PII public projection via the authenticated API.
+  /// Never writes publicProfiles from the client; failures are non-fatal.
+  Future<void> syncProfile() async {
+    try {
+      final token = await _auth.currentUser?.getIdToken();
+      if (token == null) return;
+      final client = http.Client();
+      try {
+        await client.post(
+          Uri.parse('https://api.sangaso.com/v1/profile/sync'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode(<String, dynamic>{}),
+        );
+      } finally {
+        client.close();
+      }
+    } catch (_) {
+      // Profile is already persisted; public projection sync is best-effort.
+    }
   }
 }

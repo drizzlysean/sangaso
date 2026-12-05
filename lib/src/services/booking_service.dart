@@ -1,4 +1,8 @@
+﻿import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../models/booking_model.dart';
@@ -23,9 +27,19 @@ abstract class BookingService {
 
 class FirebaseBookingService implements BookingService {
   final FirebaseFirestore? _firestoreOverride;
+  final FirebaseAuth? _authOverride;
+  final http.Client? _httpClient;
+  final String _apiBase;
 
-  FirebaseBookingService({FirebaseFirestore? firestore})
-      : _firestoreOverride = firestore;
+  FirebaseBookingService({
+    FirebaseFirestore? firestore,
+    FirebaseAuth? auth,
+    http.Client? httpClient,
+    String apiBase = 'https://api.sangaso.com',
+  })  : _firestoreOverride = firestore,
+        _authOverride = auth,
+        _httpClient = httpClient,
+        _apiBase = apiBase;
 
   FirebaseFirestore get _firestore =>
       _firestoreOverride ?? FirebaseFirestore.instance;
@@ -122,7 +136,44 @@ class FirebaseBookingService implements BookingService {
     );
 
     await _firestore.collection('bookings').doc(id).set(booking.toMap());
+    // Notify the trusted backend for idempotent event processing. No second
+    // notification engine; deterministic event id booking:{id}:created.
+    await _notifyCreated(id);
     return id;
+  }
+
+  Future<void> _notifyCreated(String bookingId) async {
+    // Already-created booking forwarded to the trusted endpoint. Never creates
+    // a recipient client-side; never throws; no duplicate notification.
+    try {
+      final token = await _idToken();
+      if (token == null) return;
+      final client = _httpClient ?? http.Client();
+      try {
+        await client.post(
+          Uri.parse('$_apiBase/v1/bookings/${Uri.encodeComponent(bookingId)}/notify-created'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'content-type': 'application/json',
+            'Idempotency-Key': 'booking-created-$bookingId',
+          },
+          body: jsonEncode(<String, dynamic>{}),
+        );
+      } finally {
+        if (_httpClient == null) client.close();
+      }
+    } catch (_) {
+      // Booking is already persisted; notification forwarding is best-effort.
+    }
+  }
+
+  Future<String?> _idToken() async {
+    try {
+      final auth = _authOverride ?? FirebaseAuth.instance;
+      return await auth.currentUser?.getIdToken();
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
