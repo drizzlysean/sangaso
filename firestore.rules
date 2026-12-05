@@ -67,6 +67,69 @@ function isAdmin() {
   return hasTrueClaim('admin');
 }
 
+// Granular staff roles are minted only by the trusted backend. `admin` remains
+// true for super_admin/admin so existing clients keep working, while `staff`
+// covers every operational role.
+function staffRole() {
+  return ('role' in request.auth.token) ? request.auth.token.role : '';
+}
+
+function isStaff() {
+  return hasTrueClaim('staff');
+}
+
+function hasStaffRole(roles) {
+  return isStaff() && staffRole() in roles;
+}
+
+function isSuperAdmin() {
+  return hasStaffRole(['super_admin']);
+}
+
+function canReadUsers() {
+  return hasStaffRole(['super_admin', 'admin', 'support']);
+}
+
+function canModerateUsers() {
+  return hasStaffRole(['super_admin', 'admin']);
+}
+
+function canReadServices() {
+  return hasStaffRole(['super_admin', 'admin', 'moderator', 'operations']);
+}
+
+function canModerateServices() {
+  return hasStaffRole(['super_admin', 'admin', 'moderator']);
+}
+
+function canReadBookings() {
+  return hasStaffRole(['super_admin', 'admin', 'support', 'operations']);
+}
+
+function canResolveBookings() {
+  return hasStaffRole(['super_admin', 'admin']);
+}
+
+function canReadReviews() {
+  return hasStaffRole(['super_admin', 'admin', 'moderator']);
+}
+
+function canReadMessages() {
+  return hasStaffRole(['super_admin', 'moderator']);
+}
+
+function canReadNotifications() {
+  return hasStaffRole(['super_admin', 'admin', 'operations']);
+}
+
+function canReadReports() {
+  return hasStaffRole(['super_admin', 'admin', 'moderator']);
+}
+
+function canReadAudit() {
+  return hasStaffRole(['super_admin', 'admin']);
+}
+
 function isEmailVerified() {
   return hasTrueClaim('email_verified');
 }
@@ -180,11 +243,13 @@ function isValidUserData(data) {
       'id', 'email', 'role', 'isVerified', 'displayName', 'photoUrl',
       'phoneNumber', 'city', 'address', 'tradingName', 'category', 'bio',
       'basePrice', 'heardAbout', 'isBanned', 'isSuspended', 'kycApproved',
-      'createdAt', 'updatedAt', 'consent', 'fcmTokens'
+      'createdAt', 'updatedAt', 'consent', 'fcmTokens', 'staffRole'
     ])
     && isBoundedString(data.id, 128)
     && isValidEmail(data.email)
     && data.role in ['seeker', 'provider', 'admin']
+    && (!('staffRole' in data) || data.staffRole == null
+      || data.staffRole in ['super_admin', 'admin', 'moderator', 'support', 'operations'])
     && data.isVerified is bool
     && data.isBanned is bool
     && data.isSuspended is bool
@@ -322,8 +387,8 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isSelf(userId) || isAdmin();
-      allow list: if isAdmin();
+      allow get: if isSelf(userId) || canReadUsers();
+      allow list: if canReadUsers();
 
       allow create: if isAuthenticated()
         && isSelf(userId)
@@ -335,6 +400,7 @@ service cloud.firestore {
         && request.resource.data.isBanned == false
         && request.resource.data.isSuspended == false
         && !('fcmTokens' in request.resource.data)
+        && !('staffRole' in request.resource.data)
         && (!('kycApproved' in request.resource.data) || request.resource.data.kycApproved == false);
 
       allow update: if isAuthenticated()
@@ -357,9 +423,9 @@ service cloud.firestore {
             )
           )
           || (
-            // Admin claim holders may moderate, but never change a user's
-            // email or document id.
-            isAdmin()
+            // Staff moderators may change moderation fields, but never a
+            // user's email, document id or staff role (roles are backend-only).
+            canModerateUsers()
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'role', 'isVerified', 'isBanned', 'isSuspended', 'kycApproved',
               'displayName', 'photoUrl', 'phoneNumber', 'city', 'address',
@@ -369,7 +435,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin();
+      allow delete: if isSuperAdmin();
 
       // Device tokens are PII and belong only to the authenticated owner.
       // One document per installed app instance avoids overwriting other
@@ -394,7 +460,7 @@ service cloud.firestore {
     match /services/{serviceId} {
       allow read: if resource.data.isActive == true
         || (isAuthenticated() && resource.data.providerId == request.auth.uid)
-        || isAdmin();
+        || canReadServices();
 
       allow create: if isAuthenticated()
         && isValidServiceData(request.resource.data)
@@ -410,14 +476,14 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'name', 'description', 'category', 'price', 'imageUrls', 'isActive', 'updatedAt'
         ])
-        && (isAdmin() || (isAuthenticated() && resource.data.providerId == request.auth.uid));
+        && (canModerateServices() || (isAuthenticated() && resource.data.providerId == request.auth.uid));
 
-      allow delete: if isAdmin()
+      allow delete: if canModerateServices()
         || (isAuthenticated() && resource.data.providerId == request.auth.uid);
     }
 
     match /bookings/{bookingId} {
-      allow read: if isAdmin()
+      allow read: if canReadBookings()
         || (isAuthenticated()
           && (resource.data.get('seekerId', '') == request.auth.uid
             || resource.data.get('providerId', '') == request.auth.uid));
@@ -466,7 +532,7 @@ service cloud.firestore {
             || (resource.data.status == 'accepted' && request.resource.data.status == 'inProgress')
             || (resource.data.status == 'inProgress' && request.resource.data.status == 'completed')
           ))
-          || isAdmin()
+          || canResolveBookings()
         )
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['acceptedAt'])
@@ -493,7 +559,7 @@ service cloud.firestore {
             && request.auth.uid in [parentBooking().seekerId, parentBooking().providerId];
         }
 
-        allow read: if isAdmin() || isParticipant();
+        allow read: if canReadMessages() || isParticipant();
 
         allow create: if isAuthenticated()
           && isValidMessageData(request.resource.data)
@@ -510,12 +576,12 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
           && request.resource.data.isRead == true;
 
-        allow delete: if isAdmin();
+        allow delete: if canReadMessages();
       }
     }
 
     match /notifications/{notificationId} {
-      allow read: if isAdmin()
+      allow read: if canReadNotifications()
         || (isAuthenticated() && resource.data.userId == request.auth.uid);
 
       // Client create/delete is denied. Trusted backend creates notifications.
@@ -528,7 +594,10 @@ service cloud.firestore {
     }
 
     match /reviews/{reviewId} {
-      allow read: if isAuthenticated() || isAdmin();
+      // Read access is authenticated-or-staff. Hiding a review is enforced by
+      // the trusted backend/UI projection because a per-document `isHidden`
+      // check here would invalidate existing providerId-only list queries.
+      allow read: if isAuthenticated() || canReadReviews();
 
       allow create: if isAuthenticated()
         && isValidReviewData(request.resource.data)
@@ -540,12 +609,41 @@ service cloud.firestore {
         && get(bookingPath(request.resource.data.bookingId)).data.status == 'completed'
         && get(bookingPath(request.resource.data.bookingId)).data.providerId == request.resource.data.providerId;
 
-      allow update, delete: if isAdmin();
+      allow update, delete: if canReadReviews();
     }
 
     match /stats/{docId} {
       allow read: if true;
       allow write: if isAdmin();
+    }
+
+    // ---- Trusted-backend-only collections ------------------------------
+    // Reports are created by the API and triaged by privileged staff.
+    match /reports/{reportId} {
+      allow read: if canReadReports();
+      allow write: if false;
+    }
+
+    // Append-only administrative audit trail.
+    match /adminAuditLogs/{logId} {
+      allow read: if canReadAudit();
+      allow write: if false;
+    }
+
+    // Notification delivery bookkeeping and API idempotency ledgers.
+    match /notificationOutbox/{outboxId} {
+      allow read, write: if false;
+    }
+    match /notificationDeliveries/{deliveryId} {
+      allow read: if canReadNotifications();
+      allow write: if false;
+    }
+    match /bookingAdminActions/{actionId} {
+      allow read: if canReadBookings();
+      allow write: if false;
+    }
+    match /apiIdempotency/{keyId} {
+      allow read, write: if false;
     }
   }
 }
