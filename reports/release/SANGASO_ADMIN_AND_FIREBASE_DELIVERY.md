@@ -115,7 +115,9 @@ No other administrator accounts were created or modified.
 
 **No rebuild of the dashboard, no repeated admin bootstrap, no production data modified, no other administrator touched, no unnecessary redeployment.** Backend test suite `npm test` (build + **102/102**).
 
-### 1. Administrative mutations (live QA on production, temporary QA Firebase Auth user + QA data only; verified dashboard response AND server-side Firestore state; QA artifacts cleaned up; append-only/backend-only collections not client-deletable)
+### 1. Administrative mutations (live QA on production, temporary QA Firebase Auth user + QA data only; verified dashboard response AND server-side Firestore state; QA artifacts removed where client-deletable (QA auth user, QA profile, QA service, QA report); append-only/backend-only collections not client-deletable; cannot remove QA ookings/qa-bk-* (allow delete false) + QA 
+otifications/
+otificationOutbox; QA-only, no production data touched)
 
 | Operation | Result | Evidence |
 |---|---|---|
