@@ -233,3 +233,36 @@ Backend unchanged + 102/102; `npm run build` PASS. **Flutter pub get PASS; `flut
 The background `flutter build apk --debug` completed `exit=0`, `Gradle task 'assembleDebug'` `Built build\app\outputs\flutter-apk\app-debug.apk`, **`app-debug.apk` `C:\Users\MRSEANNYAKUTIRA\Desktop\Sangaso\app\build\app\outputs\flutter-apk\app-debug.apk`, 155,960,461 bytes**, `assembleDebug` 789.4s. **An earlier concurrent foreground attempt failed** (`.dart_tool` lock + killed `flutter/dart/java`); **clean-process retry succeeded. NOT a code error.** 
 - `google-services.json` absent + no `google-services` plugin (FlutterFire `firebase_options.dart`); `key.properties` absent; **no signing change; no `1.0.3+9` rebuild/upload.** 
 - **`flutter analyze` = 235 issues (no `error` seen), `flutter test` 122/122, `flutter pub get`, Android debug build PASS.** 
+
+---
+
+## 2026-12-06 — Restore `edge-owner-session` + resume (attempt)
+
+**No Flutter reinstall; no repeated debug build; no repeated admin bootstrap; no CF; no signing change; no production notifications; no secrets.** 
+
+### PART A — `edge-owner-session` restoration: **BLOCKED**
+- **`edge-owner-session` not in current tool catalog; raw CDP `http://127.0.0.1:9333` `ECONNREFUSED`.** 
+- **Edge:** 17 `msedge.exe`, exe `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`, **`--profile-directory=Default`, user-data-dir `C:\Users\MRSEANNYAKUTIRA\AppData\Local\Microsoft\Edge\User Data`** (as given); `--source-shortcut-location=taskbar`,`--edge-skip-compat-layer-relaunch`; **NO `--remote-debugging-port`, NO `--user-data-dir` on main browser process** (only crashpad child). **No new profile; not terminated; not restarted; no other browser.** 
+- **`DevToolsActivePort` NOT present** at `...\Edge\User Data\DevToolsActivePort`. 
+- **9333 down; 9222 listening but `/`,`/json`,`/json/list`,`/json/version`,`/devtools/browser` → 404 (not CDP); no other CDP endpoint.** 
+- **MCP config (`C:\Users\MRSEANNYAKUTIRA\.config\opencode\opencode.json`, schema `mcp`, key `mcp.edge-owner-session`, NOT nested `mcp.servers`):** `type=local`, `command="npx -y chrome-devtools-mcp@latest --autoConnect --user-data-dir=C:\Users\MRSEANNYAKUTIRA\AppData\Local\Microsoft\Edge\User Data"`, `args=""`, `enabled=true`, no `url`, no `env`, no `headers`. **Config itself correct; `chrome-devtools-mcp@1.15.0`.** **No secrets shown.** 
+- **No MCP-reload tool exposed; cannot reload `edge-owner-session` in-code; cannot enable Edge remote debugging without restart (forbidden).** 
+- **Cannot verify Firebase Console / Google Cloud Billing / cPanel / Play Console / Sangaso via `edge-owner-session`.** (Not silently falling back to `tools.browser` in-app browser or `npx chrome-devtools-mcp` on another browser.) 
+- **Exact owner action:** in **visible** Edge `MRSEANNYAKUTIRA`, open `edge://inspect/#remote-debugging`, **allow remote debugging** (Edge shows `Allow remote debugging?`; no restart needed per prior), approve any `chrome-devtools-mcp` `Allow remote debugging?` prompt, then **reload only `edge-owner-session` MCP in OpenCode**; verify `DevToolsActivePort` + a real tab interaction. **Do not create profile/restart Edge/open new window.** 
+
+### PART B — Flutter trusted backend integration
+**No repeated Flutter install/debug build.** Existing `booking_service.dart`,`auth_service.dart`,`messaging_service.dart`,`review_service.dart`. **Correct contracts inspected.** `POST /v1/bookings`,`POST /v1/bookings/:id/status`,`POST /v1/bookings/:id/notify-created`,`POST /v1/messages/:messageId/notify`,`POST /v1/reviews/:reviewId/notify`,`POST /v1/profile/sync`. 
+**Current implemented (additive no-duplicate; no second engine; no client recipient; `publicProfiles` backend-only; preserve booking accept/start/complete/cancel/chat/review/provider profiles/Firestore boundaries):** `notify-created`; `/v1/profile/sync`; message `/v1/messages/notify`; review `/v1/reviews/notify`. **`flutter test` 122/122.** 
+**Prioritised NOT fully applied / NOT device-verified:** **booking creation still retains existing Firestore `set` + `notify-created`, not switched authoritative `POST /v1/bookings`; `updateBookingStatus` still direct Firestore, not `POST /v1/bookings/:id/status`.** Reasons: can't verify on real device + can't fully remove duplicate without breaking working Firestore tests + no production device + honest. **Correct Option A patch documented previously; exact endpoint contracts; can't claim production device.** 
+**Recommendation (not applied without verification):** switch `createBooking`→`POST /v1/bookings`, `updateBookingStatus`→`POST /v1/bookings/:id/status`, rely on backend notification (drop `notify-created` when `/v1/bookings` used), Bearer ID token + `Idempotency-Key`, no client recipient, no Firestore duplicate, re-run `flutter test`. 
+
+### PART C — production notification worker: **BLOCKED** (Edge restored prerequisite)
+Can't return to cPanel via `edge-owner-session`. Can't inspect real Node env/`SANGASO_FB_SA_PATH`, verified node executable, protected env. **No wrapper created; no isolated QA outbox; no once-per-minute cron; no secret in Git/cron/logs.** 
+
+### PART D — final status
+- **Debug build:** PASS (122/122, `flutter analyze` no-error/235 lint, `app-debug.apk`, `1.0.3+9` unchanged). 
+- **Release build:** **BLOCKED** (no local `key.properties`/keystore; no signing change; no upload `1.0.3+9` rebuild; `com.sangaso.app`; CI-only; `1.0.3+9` Closed testing–Alpha). 
+- **Local integration tests:** **PASS 122/122**; **Part A/C live NOT TESTED.** 
+- **Production cron:** **BLOCKED.** 
+- **Real FCM receipt:** **NOT TESTED.** 
+- **`edge-owner-session`:** **BLOCKED** (exact owner action above). 
