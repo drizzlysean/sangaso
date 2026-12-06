@@ -180,3 +180,51 @@ Focused QA plan (not run; **no real registered test device token; no production 
 4. **Billing:** read trial expiry; approve + set budgets 50/80/100% (alerts, not hard caps). 
 
 See `SANGASO_ADMIN_AND_FIREBASE_DELIVERY.md`.
+
+---
+
+## 2026-12-06 — Complete notification automation + Flutter production integration attempt
+
+**Existing authenticated Edge session; no isolated browser; no duplicate CF; no repeated bootstrap; no production data/customer notifications; no secrets in Git/logs; no signing change.** `edge-owner-session` CDP bridge `http://127.0.0.1:9333` **was DOWN** (`ECONNREFUSED`) at this run; **cannot restart Edge** (forbidden) + **cannot silently fall back to another browser**.
+
+### TASK 1 — Production outbox worker: BLOCKED (unchanged honest status)
+- Could not reach cPanel via `edge-owner-session` (CDP `9333` down) → **cannot inspect actual Node.js app config, exact node executable, `SANGASO_FB_SA_PATH`, `SANGASO_FIREBASE_PROJECT_ID`, safe env location, create `chmod`, create cron, or test wrapper manually.** 
+- Already established: `dist/worker-cli.js`, `* * * * *`, batch 50, `SANGASO_FB_SA_PATH`,`SANGASO_FIREBASE_PROJECT_ID`, no dotenv, `SANGASO_WORKER_SECRET` only HTTP + cannot read, Passenger env inheritance unverified, **no `google-services`/cron secret in command.** 
+- **Manual test of wrapper + isolated QA outbox + `cron` creation: NOT performed.** **Secure wrapper + exact owner action previously documented.** No production cron. 
+
+### TASK 2 — Flutter trusted backend integration
+**Flutter SDK available + tests pass.** Existing endpoint contracts inspected. 
+**Implemented additive, no-duplicate, no second engine, preserve everything + 122/122 tests:** 
+- `booking_service.dart`: `notify-created` + `/v1/bookings/:id/notify-created`, `booking-created-{id}`, Bearer ID token, no client recipient, swallow, no token→skip; **existing Firestore booking creation retained** (see below). 
+- `auth_service.dart`: `/v1/profile/sync` after profile+consent; **publicProfiles backend-only.** 
+- `messaging_service.dart`: keep message persistence + `POST /v1/messages/:messageId/notify {bookingId}`, `message-notify-{id}`, Bearer, no client recipient, swallow. **Preserve participant checks, no client notifications.** 
+- `review_service.dart`: keep review persistence + `POST /v1/reviews/:reviewId/notify`, `review-notify-{id}`, Bearer, swallow. **Preserve rules-compatible id `booking_seeker`, no duplicate review, completed-booking, provider match.** 
+**NOT retained as authoritative:** trusted `POST /v1/bookings` + `POST /v1/bookings/:id/status` are **available + tested backend** but **mobile still uses existing Firestore creation/status + notify-created**, because switching to Option A requires removing direct `.set`/`.update` + reworking `booking_service_test` and **cannot be verified on a real device**. **User asked prefer `/v1/bookings` + `/v1/bookings/:id/status` + don't retain duplicate if API authoritative; currently `notify-created` partial (B); full A NOT applied.** `updateBookingStatus` not yet routed to `/v1/bookings/:id/status`. 
+**Still NOT TESTED on device.** 
+
+### TASK 3 — Flutter test environment restored + results
+- **`C:\tools\flutter-sdk\flutter`** (`bin\flutter.bat`, `bin\dart`, `bin\cache\dart-sdk\bin\dart.exe`); **NOT previously on PATH; used explicit path; not installed another toolchain.** **Flutter 3.38.5 stable.** 
+- **Android SDK `C:\Users\MRSEANNYAKUTIRA\AppData\Local\Android\sdk`, v36.0.0**; `ANDROID_HOME`/`ANDROID_SDK_ROOT` unset (Flutter finds it); **`flutter doctor --android-licenses`: no longer needed**; **Chrome/VS missing (not needed for Android)**; `flutter doctor` overall non-zero but Android toolchain OK. 
+- **`flutter pub get` PASS** (85 packages have newer incompatible; ignored). 
+- **`flutter analyze` PASS-no-error / FAIL-lint:** **235 issues**, no `error` seen in captured output; many `info`; `warning`s incl unused import; `info` `depend_on_referenced_packages` for `package:http` (despite `http` dep); pre-existing + on my files; `prefer_const`, `deprecated`, `RadioGroup`, `withOpacity`. **Exit 1.** 
+- **`flutter test` PASS 122/122** incl `booking_service`,`messaging_service`,`review_service`,`fcm_service`,`notification`,`firestore` rules-compatible; my changes didn't break; tests `createBooking does not create client-owned notifications`, `status transitions ... without client notifications`. 
+- **Targeted booking + notification integration tests:** covered by above `flutter test`. 
+- **Android debug build `flutter build apk --debug` FAIL** `Gradle task assembleDebug failed exit 1`. **Root cause not fully captured** (no `--stacktrace` output saved in report; not claimed). **`google-services.json` NOT present**; **no `com.google.gms.google-services` Gradle plugin** (FlutterFire `lib/firebase_options.dart`); **`android/key.properties` NOT present; no local keystore; `android/app/build.gradle.kts` `applicationId com.sangaso.app`, `namespace`, `compileSdk flutter.compileSdkVersion`,`minSdk`,`targetSdk`,`versionCode/name`, release signing `key.properties` optional `if exists`; release `signingConfig release`.** **Did NOT change Android upload signing; no `key.properties`; no keystore; no `1.0.3+9` rebuild/upload; `version` stays `1.0.3+9`.** 
+- **Android release configuration validation:** inspected `build.gradle.kts`; **no signing identity change; `key.properties` absent (CI-only signing); cannot validate release build without keystore (not read); `1.0.3+9` already Closed testing–Alpha.** 
+- **Can't complete production Android debug build here; exact blocker = Gradle `assembleDebug` exit 1 + no `google-services.json` + (build env); need owner `--stacktrace`.** 
+
+### TASK 4 — Real notification delivery: **NOT TESTED**
+No real Android test device connected (`flutter devices`: Windows + Edge; emulator `Sangaso_Pixel6` listed but not a real device + not launched + no FCM-on-device verification). **Dedicated QA account + real registered test device token not provisioned.** Token registration → `users/{qa}/fcmTokens` (`fcm_service`, rules owner-scoped, **not read/printed**); booking event; outbox; worker; FCM sender; FCM response; **actual device push receipt NOT TESTED.** Not claimed from in-app/API. 
+
+### TASK 5 — Billing check: **BLOCKED** (CDP `9333` down)
+Couldn't inspect Google Cloud Billing → Credits via Edge. **Blaze + $300 confirmed previously; trial expiry date not captured; not fabricated.** **No budget alerts 50/80/100% configured (owner approval + GC billing access); not activated; no paid upgrade; no payment method.** Budget alerts = notifications not hard caps; separate spend-cap pauses service. 
+
+### Testing summary (this run)
+Backend unchanged + 102/102; `npm run build` PASS. **Flutter pub get PASS; `flutter test` 122/122 PASS; `flutter analyze` 235 issues no-error; Android debug build FAIL; Android release validation inspected; no signing change.** No production data deleted; no production customer notified; no repeated bootstrap; owner `super_admin` preserved. 
+
+### Remaining blockers (exact)
+- **CDP `edge-owner-session` `9333` DOWN** → Task1 + Task5 + cPanel/Edge inspection. **Do not restart Edge / no other browser.** 
+- **Task1:** no `edge-owner-session`; can't inspect app config/env/safe location; can't create+test cron wrapper. 
+- **Task2:** full Option A not applied; `/v1/bookings` + `/v1/bookings/:id/status` + messaging + review notify + profile sync available; can't verify on device; mobile still partial `notify-created`. 
+- **Task3:** Android debug build Gradle fail; `google-services.json` absent; `key.properties` absent; no Android test device. 
+- **Task4:** NOT TESTED. **Task5:** BLOCKED. 

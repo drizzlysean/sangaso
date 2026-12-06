@@ -1,4 +1,6 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+﻿import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../models/message_model.dart';
@@ -26,10 +28,20 @@ class SenderNotAllowedException implements Exception {
 
 class FirebaseMessagingService implements MessagingService {
   final FirebaseFirestore? _firestoreOverride;
+  final FirebaseAuth? _authOverride;
+  final http.Client? _httpClient;
+  final String _apiBase;
   final _uuid = const Uuid();
 
-  FirebaseMessagingService({FirebaseFirestore? firestore})
-      : _firestoreOverride = firestore;
+  FirebaseMessagingService({
+    FirebaseFirestore? firestore,
+    FirebaseAuth? auth,
+    http.Client? httpClient,
+    String apiBase = 'https://api.sangaso.com',
+  })  : _firestoreOverride = firestore,
+        _authOverride = auth,
+        _httpClient = httpClient,
+        _apiBase = apiBase;
 
   FirebaseFirestore get _firestore =>
       _firestoreOverride ?? FirebaseFirestore.instance;
@@ -95,5 +107,31 @@ class FirebaseMessagingService implements MessagingService {
         .collection('messages')
         .doc(message.id)
         .set(message.toMap());
+    // Trusted idempotent notification; no client recipient; no second engine.
+    await _notify(message.id, bookingId);
+  }
+
+  Future<void> _notify(String messageId, String bookingId) async {
+    try {
+      final auth = _authOverride ?? FirebaseAuth.instance;
+      final token = await auth.currentUser?.getIdToken();
+      if (token == null) return;
+      final client = _httpClient ?? http.Client();
+      try {
+        await client.post(
+          Uri.parse('$_apiBase/v1/messages/${Uri.encodeComponent(messageId)}/notify'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'content-type': 'application/json',
+            'Idempotency-Key': 'message-notify-$messageId',
+          },
+          body: '{"bookingId":"${Uri.encodeComponent(bookingId)}"}',
+        );
+      } finally {
+        if (_httpClient == null) client.close();
+      }
+    } catch (_) {
+      // Message is already persisted; notification forwarding is best-effort.
+    }
   }
 }
