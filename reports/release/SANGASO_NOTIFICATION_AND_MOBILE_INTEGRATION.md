@@ -228,3 +228,8 @@ Backend unchanged + 102/102; `npm run build` PASS. **Flutter pub get PASS; `flut
 - **Task2:** full Option A not applied; `/v1/bookings` + `/v1/bookings/:id/status` + messaging + review notify + profile sync available; can't verify on device; mobile still partial `notify-created`. 
 - **Task3:** Android debug build Gradle fail; `google-services.json` absent; `key.properties` absent; no Android test device. 
 - **Task4:** NOT TESTED. **Task5:** BLOCKED. 
+
+### CORRECTION (result arrived after report write): TASK 3 Android debug build = **PASS**
+The background `flutter build apk --debug` completed `exit=0`, `Gradle task 'assembleDebug'` `Built build\app\outputs\flutter-apk\app-debug.apk`, **`app-debug.apk` `C:\Users\MRSEANNYAKUTIRA\Desktop\Sangaso\app\build\app\outputs\flutter-apk\app-debug.apk`, 155,960,461 bytes**, `assembleDebug` 789.4s. **An earlier concurrent foreground attempt failed** (`.dart_tool` lock + killed `flutter/dart/java`); **clean-process retry succeeded. NOT a code error.** 
+- `google-services.json` absent + no `google-services` plugin (FlutterFire `firebase_options.dart`); `key.properties` absent; **no signing change; no `1.0.3+9` rebuild/upload.** 
+- **`flutter analyze` = 235 issues (no `error` seen), `flutter test` 122/122, `flutter pub get`, Android debug build PASS.** 
