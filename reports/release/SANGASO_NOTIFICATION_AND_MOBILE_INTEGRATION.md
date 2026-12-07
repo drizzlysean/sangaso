@@ -334,3 +334,8 @@ Can't return to cPanel via `edge-owner-session`. Can't inspect real Node env/`SA
 4. **FCM real device** + **billing** require Edge. **Release signing** requires existing upload keystore `key.properties` (not create) + version/source checks. 
 
 **Git:** branch `fix/sangaso-full-repair-2026-11-22`, `HEAD fd497d5` at start of run; my commits `5f52cec`,`61a71d9`,`2906ff6`,`fd497d5`, etc. **No unrelated user modifications; no tracked production data.** 
+
+---
+
+## 2026-12-07 — Full platform QA + Open Testing readiness checkpoint
+See `app/reports/release/SANGASO_FULL_PLATFORM_QA_AND_OPEN_TESTING.md`. HEAD `cf90ea9` at start; full local inventory + audit matrix; **Option A PARTIAL, NOT applied; concurrency + provider cancellation mismatch; worker QA BLOCKED; Edge BLOCKED; Android `1.0.3+9` + existing AAB verified SHA-256 `CFF2EB7D97181B668337CE10F9B096798CB22757F029D761E57D2E1BD91D776F`,`com.sangaso.app`,versionCode `9`,versionName `1.0.3`,minSdk24,targetSdk36,compileSdk36,`jarsigner`,`bundletool`, Play BLOCKED; release signing BLOCKED; no rebuild/no signing change; Flutter 122/122 + backend 102 + outbox 14 + no analyzer errors.**
