@@ -2,10 +2,12 @@
 
 **Date:** 2026-12-07  
 **Branch:** `fix/sangaso-full-repair-2026-11-22`  
-**Starting HEAD:** `cf90ea968e003a0a18a37e9ee3ba9cde7bd3f857` (`cf90ea9`); no commits/changes since at checkpoint  
+**Starting HEAD:** `8198a9b` (audit checkpoint `cf90ea9`); this run adds **uncommitted** Flutter `booking_service.dart` + test changes, a new backend booking-integrity suite, and an isolated worker QA harness.  
 **Scope:** full local platform audit, safe verification, booking/notification integration review, Android release readiness, Google Play Open Testing preparation.  
-**Status:** **NOT READY.** Browser + production + QA + signing + release review remain unverified.  
-**Verdicts:** **PASS / FAIL / PARTIAL / BLOCKED / NOT TESTED.** Defects **P0–P3.**
+**Status:** **NOT READY for Open Testing.** Booking integrity + Flutter Option A + isolated worker QA are now **PASS locally**; live browser/production/deploy/signing/Play review remain unverified.  
+**Verdicts:** **PASS / FAIL / PARTIAL / BLOCKED / NOT TESTED.** Defects **P0–P3.**  
+
+> **Latest-run summary (2026-12-07, second run):** booking create is now transactional (booking + notification + outbox in one Firestore transaction), re-booking uses a deterministic chain id, and the full backend suite is **112/112 PASS** (10 new integrity tests incl. real conflict/retry). Flutter booking create/status now go through the trusted API (**122/122 PASS**, analyze 0 errors). The notification worker passed **9/9 isolated emulator cases**. Real device push, production worker env, website authenticated journeys, Play Console and signing remain **BLOCKED / NOT TESTED**. Full detail in the appended section *“2026-12-07 (run 2) — Booking integrity repair + Option A + isolated worker QA”*.
 
 ## Safeguards
 No reset/clean/stash; no overwriting user work; no production data; no production customer notifications; no production cron; no deploy; no Cloud Functions; no repeated `admin.bootstrap`; no owner permission changes; no Flutter reinstall; no repeated debug APK build; no Android signing change; no keystore creation/replacement; no secret printing; no `1.0.3+9` rebuild; no Google Play publish; no paid changes. 
@@ -155,3 +157,104 @@ No reset/clean/stash; no overwriting user work; no production data; no productio
 
 ## Recommended next engineering task
 **Restore Edge → inspect QA/production runtime → land atomic `createBooking` + trusted Flutter Option A + cancellation reconciliation + test QA notification worker + regression → Play Open Testing review (no publish).**
+
+---
+
+## 2026-12-07 (run 2) — Booking integrity repair + Option A + isolated worker QA
+
+**No deploy, no publish, no production cron, no production notifications, no signing change, no Edge restart. No secrets printed or written. No user files reset/overwritten.**
+
+### 1. Booking creation is now transactional (backend)
+- `backend-api/src/domain/bookings.ts` `createBooking` now runs the whole decision in one `runTransaction`: chain walk (fingerprint id → deterministic replacement chain), active-booking short-circuit, terminal successor, participant conflict check, booking write, and notification enqueue.
+- `backend-api/src/domain/outbox.ts` gained `buildNotificationDocuments()` + `enqueueNotificationInTransaction()`; `enqueueNotification()` was refactored onto the same builder so inline and transactional paths produce identical documents.
+- Booking write + `notifications` doc + `notificationOutbox` doc are therefore **atomic**; a crash can no longer persist a booking without its notification, or a notification without its booking.
+- Concurrent identical requests serialise on the same deterministic document id inside the transaction, so exactly one booking and one `booking:{id}:created` event survive.
+- Re-booking after a terminal status no longer uses a clock suffix. It uses `uuidV5(fingerprint|previousBookingId)` (`nextBookingIdForTerminal`), so concurrent retries contend for the **same** replacement document. `MAX_REBOOKING_CHAIN = 64` bounds the walk.
+- Unknown/missing status, or a document at the fingerprint id belonging to different participants, now **fails closed** with `conflict`; it is never overwritten.
+- `backend-api/src/routes/bookings.ts` create route now calls `processOutboxItemNow` best-effort after the transaction instead of re-enqueueing, so the inline fast path cannot duplicate the committed event.
+
+### 2. Concurrency evidence (not sequential-only)
+`backend-api/test/support/fakeFirestore.js` now implements buffered, Firestore-faithful transactions: read-version tracking, staged writes, conflict detection with automatic retry, and `armReadBarrier()` for deterministic interleaving. Tests assert real contention, e.g. `transactionRetries >= 1`, not just "ran twice in a row".
+
+`backend-api/test/booking-integrity.test.js` (10 tests, all PASS):
+1. concurrent identical requests create one booking and one event
+2. concurrent retries after a terminal booking create exactly one replacement
+3. an existing active booking short-circuits without a new event
+4. a terminal booking allows a new deterministic booking and is preserved
+5. an identifier held by different participants is never overwritten
+6. `Idempotency-Key` replay returns the stored response and does not duplicate work
+7. reusing an `Idempotency-Key` for a different payload is rejected
+8. `notify-created` after a transactional create cannot duplicate the event
+9. the outbox entry is durable even when inline delivery fails
+10. lifecycle transitions match the actor contract (21-case matrix below)
+
+### 3. Actor lifecycle (confirmed, unchanged semantics)
+| Actor | Allowed transitions |
+|---|---|
+| Seeker | `requested → cancelled` |
+| Provider | `requested → accepted`, `requested → declined`, `accepted → inProgress`, `inProgress → completed` |
+| Admin | override transitions + separate `/v1/admin/bookings/:id/cancel` (`requested/accepted/inProgress`, `cancelledBy`, `reason`, `booking:{id}:admin-cancelled`) |
+
+Provider self-cancel is **still not supported** (no transition, no UI). This remains a product decision, not a silent change. The full 21-case matrix is asserted by test 10.
+
+### 4. Flutter moved to Option A (trusted API)
+`app/lib/src/services/booking_service.dart`:
+- `createBooking` → `POST /v1/bookings` with Bearer ID token, deterministic `Idempotency-Key` `booking-create-<uuidV5(fingerprint)>`, server-derived participant names/validation; no direct Firestore write, no `notify-created` duplication.
+- `updateBookingStatus` (and `startJob`/`completeJob`/`cancelBooking`) → `POST /v1/bookings/:id/status`, key `booking-status-<id>-<status>`; server re-reads, authorises the participant and applies the transition table.
+- Firestore is used **only** for realtime reads (`getBookingsForUser`).
+- Injectable `tokenProvider` keeps tests offline; typed error surfacing for 4xx/5xx; 25 s timeout.
+
+`app/test/services/booking_service_test.dart` (10 tests, all PASS) covers payload shape, deterministic retry key, slot variation, server-error surfacing, unauthenticated refusal, status transition + invalid-transition error, legacy booking reads, seeker ordering and provider scoping.
+
+### 5. Isolated notification-worker QA — **PASS 9/9**
+`backend-api/scripts/qa-outbox-worker-emulator.cjs` runs the real `dist/domain/outbox.js` against a loopback Firestore emulator (`demo-sangaso-local`), with **no credentials at all** and a scripted FCM transport double.
+Safety rails: refuses non-loopback `FIRESTORE_EMULATOR_HOST`, refuses any other project id, clears only the emulator database, contacts no production endpoint.
+
+| Case | Result | Evidence |
+|---|---|---|
+| successful delivery | PASS | attempts 1, sent, notification doc stored |
+| duplicate event does not duplicate work | PASS | replay skipped, 1 send |
+| concurrent workers deliver once | PASS | one worker sent, other skipped, 1 send |
+| expired lease is reclaimed | PASS | attempts 2, sent |
+| transient failure retries then succeeds | PASS | first failed, retried 1, attempts 2 |
+| permanent invalid-token failure is terminal | PASS | token removed, done |
+| retry exhaustion fails closed | PASS | attempts 8, failed |
+| invalid token pruned without failing send | PASS | 1 pruned, 1 kept, sent |
+| sender idempotency prevents a second push | PASS | duplicate flagged, 1 send |
+
+**Real FCM device receipt is NOT TESTED** (no device/QA token). Production worker env, cPanel cron and service-account path remain **BLOCKED** (no Edge session).
+
+### 6. Test + build evidence (this run)
+- Backend `npm run build` → clean.
+- Backend `npm test` → **112/112 PASS** (was 102; +10 integrity tests).
+- `flutter test` → **122/122 PASS**.
+- `flutter analyze` → **239 issues, 0 errors** (same pre-existing `depend_on_referenced_packages` class).
+- Worker emulator QA → **9/9 PASS**, emulator stopped afterwards (port 8080 closed).
+- Live read-only website + `https://api.sangaso.com/health` → earlier PASS, not repeated.
+
+### 7. Defect status update
+| ID | Sev | Before | Now | Note |
+|---|---|---|---|---|
+| D1 | P1 | `createBooking` read-check-`.set`, no transaction | **FIXED (local)** | transactional create + 10 integrity tests; **not deployed** |
+| D2 | P1 | Flutter create not authoritative | **FIXED (local)** | `POST /v1/bookings`; needs live API QA |
+| D3 | P1 | Flutter status direct Firestore | **FIXED (local)** | `POST /v1/bookings/:id/status`; needs live API QA |
+| D4 | P1 | seeker/provider cancellation mismatch | **RESOLVED for seeker; provider self-cancel still unsupported** | actor matrix asserted; provider decision left to owner |
+| D5 | P1 | worker prod env + QA unverified | **PARTIAL** | isolated worker QA 9/9 PASS; production runtime still BLOCKED |
+| D6 | P1 | signing/keystore + Play checks | **BLOCKED** | unchanged |
+| D7 | P1 | `edge-owner-session` blocked | **BLOCKED** | unchanged |
+| D9 | P2 | real FCM + on-device journeys | **NOT TESTED** | unchanged |
+| D10 | P3 | analyzer lint noise | **OPEN** | 239 non-error findings |
+
+### 8. Android artifact staleness (important)
+The existing `app/artifacts/app-release-1.0.3+9.aab` (47,040,971 bytes, SHA-256 `CFF2EB7D97181B668337CE10F9B096798CB22757F029D761E57D2E1BD91D776F`, `com.sangaso.app`, versionCode 9, versionName 1.0.3) now **predates this run’s source changes**. It must **not** be uploaded as proof of the repaired app. A rebuilt, correctly signed AAB (using the existing upload identity) is required before Open Testing; signing remains BLOCKED locally.
+
+### 9. Honest limits
+- The Firestore fake is faithful for conflict/retry semantics but is not the real database; the real-database proof still needs a live/staging run.
+- Legacy bookings created by the previously deployed timestamp-suffix scheme are ignored by the new chain (narrow P3 caveat).
+- No website authenticated seeker/provider/admin journey was executed; no Play Console inspection; no production deploy.
+
+### 10. Owner decisions still open
+1. Provider self-cancellation: keep unsupported, or authorise a backend transition + notification + tests.
+2. Approve deployment of the transactional backend (currently **not** on production).
+3. Existing upload keystore recovery + Play app-signing verification; rebuild AAB from current source.
+4. Edge remote debugging so production/worker/cPanel/Play checks can run.

@@ -339,3 +339,47 @@ Can't return to cPanel via `edge-owner-session`. Can't inspect real Node env/`SA
 
 ## 2026-12-07 — Full platform QA + Open Testing readiness checkpoint
 See `app/reports/release/SANGASO_FULL_PLATFORM_QA_AND_OPEN_TESTING.md`. HEAD `cf90ea9` at start; full local inventory + audit matrix; **Option A PARTIAL, NOT applied; concurrency + provider cancellation mismatch; worker QA BLOCKED; Edge BLOCKED; Android `1.0.3+9` + existing AAB verified SHA-256 `CFF2EB7D97181B668337CE10F9B096798CB22757F029D761E57D2E1BD91D776F`,`com.sangaso.app`,versionCode `9`,versionName `1.0.3`,minSdk24,targetSdk36,compileSdk36,`jarsigner`,`bundletool`, Play BLOCKED; release signing BLOCKED; no rebuild/no signing change; Flutter 122/122 + backend 102 + outbox 14 + no analyzer errors.**
+
+---
+
+## 2026-12-07 (run 2) — Transactional booking notification + isolated worker QA result
+
+**No deploy. No production cron. No production notifications. No secrets. No Edge restart. Full detail in `SANGASO_FULL_PLATFORM_QA_AND_OPEN_TESTING.md`.**
+
+### Booking → notification is now atomic
+`createBooking` writes the booking, the `notifications` document and the `notificationOutbox` document inside a single `runTransaction`. Either all three exist or none do, so the previously identified "booking persisted but notification lost / notification queued without booking" gaps are closed at the source. The deterministic event id `booking:{id}:created` is unchanged, so deduplication semantics are preserved. Inline delivery after commit uses `processOutboxItemNow` (no second enqueue).
+
+Re-booking now uses `uuidV5(fingerprint|previousBookingId)` rather than a clock suffix, so concurrent retries target one replacement document and cannot create two chains. Conflicting or unknown participant documents fail closed instead of overwriting.
+
+### Flutter → trusted API (Option A)
+`createBooking` and `updateBookingStatus` now call `POST /v1/bookings` and `POST /v1/bookings/:id/status` with a Bearer ID token and a deterministic `Idempotency-Key`. The mobile client no longer writes bookings or lifecycle timestamps directly, and no longer needs a client-side recipient. Firestore remains for realtime reads only. Provider self-cancel is still unsupported (unchanged product semantics).
+
+### Isolated worker QA — **RUN and PASS (9/9)**
+Previously "QA tests designed but NOT RUN". They were run this cycle against a **loopback Firestore emulator** (`demo-sangaso-local`), executing the real compiled `dist/domain/outbox.js` with **no credentials** and a scripted FCM transport.
+
+| Case | Result |
+|---|---|
+| successful delivery | PASS |
+| duplicate event does not duplicate work | PASS |
+| concurrent workers deliver once | PASS |
+| expired lease is reclaimed | PASS |
+| transient failure retries then succeeds | PASS |
+| permanent invalid-token failure is terminal | PASS |
+| retry exhaustion fails closed | PASS |
+| invalid token pruned without failing send | PASS |
+| sender idempotency prevents a second push | PASS |
+
+Harness: `backend-api/scripts/qa-outbox-worker-emulator.cjs`. Guards: refuses non-loopback host, refuses any project other than `demo-sangaso-local`, clears only the emulator database, contacts no production endpoint. Emulator stopped and port 8080 confirmed closed afterwards.
+
+### What is still NOT proven
+- **Real FCM device receipt: NOT TESTED** (no device/QA token). The transport was a deterministic double.
+- **Production worker runtime / cPanel cron / `SANGASO_FB_SA_PATH` / Passenger env: BLOCKED** (no Edge owner session).
+- **Live mobile booking against `https://api.sangaso.com`: NOT TESTED** (backend fix is not deployed; no authenticated live run).
+- **Real Firestore conflict/retry behaviour: PARTIAL** — proven against the faithful in-memory fake with asserted transaction retries, not against the emulator or production for the create path.
+
+### Test evidence
+- Backend **112/112 PASS** (+10 new `booking-integrity` tests), `npm run build` clean.
+- Flutter **122/122 PASS**, analyze **0 errors**.
+- Worker emulator QA **9/9 PASS**.
+
+**Status:** notification pipeline correctness **PASS locally**; production activation remains **BLOCKED** pending owner environment + deploy authorisation.
