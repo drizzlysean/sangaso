@@ -383,3 +383,45 @@ Harness: `backend-api/scripts/qa-outbox-worker-emulator.cjs`. Guards: refuses no
 - Worker emulator QA **9/9 PASS**.
 
 **Status:** notification pipeline correctness **PASS locally**; production activation remains **BLOCKED** pending owner environment + deploy authorisation.
+
+## 2026-12-08 (run 3) - Real-emulator proof closes the "real Firestore" gap
+
+### Correction to the run-2 limit
+
+The run-2 section above says real Firestore conflict/retry behaviour is **PARTIAL** and "not against the emulator". That limit is now **closed for the booking-create path**: the transactional create/notification/outbox flow ran against the real Cloud Firestore emulator (v1.22.0, loopback, project `demo-sangaso-local`) and passed **9/9** cases. The in-memory fake remains the unit-test double, but it is no longer the only evidence for this path.
+
+### What the emulator run proved
+
+Harness `backend-api/scripts/qa-booking-emulator.cjs` loads the compiled `dist/app.js` and `dist/domain/bookings.js`, injects fake Auth/Messaging doubles, and performs real Admin SDK transactions. No production credentials or endpoints were involved; the harness refuses non-loopback hosts and any project other than `demo-sangaso-local`.
+
+- Deterministic UUIDv5 booking id; spoofed display names ignored; server Timestamps written.
+- Booking, provider notification and outbox item are atomic: 8 simultaneous identical creates produced 7x200 + 1x201 with exactly one booking, one notification and one outbox item.
+- Existing active bookings short-circuit with no second event.
+- After a terminal booking, 6 concurrent creates produced exactly one replacement at the deterministic chain id, preserved the terminal booking, and added exactly one notification and one outbox item.
+- Cross-participant collision returned 409 `conflict`, left the document untouched and created no notification.
+- Idempotency-Key replay returned the stored response (`Idempotency-Replayed: true`); a changed payload on the same key returned 409 `idempotency_conflict` with no extra booking.
+- `notify-created` on an already-notified booking returned `duplicate: true` and created nothing.
+- Rebooking chain boundary: 63 terminal bookings -> 64th allowed; at 64, three concurrent requests all returned 409 and wrote nothing; a repeat at the limit returned 200 `created:false`.
+- A rejected request left counts unchanged (198 bookings / 9 notifications / 9 outbox items before and after).
+
+The emulator was stopped and port 8080 confirmed closed.
+
+### Lifecycle -> notification consistency
+
+Each supported transition maps to exactly one recipient: provider accept/decline/start/complete notify the seeker; seeker cancel notifies the provider; admin cancel (separate `POST /v1/admin/bookings/:id/cancel`, staff `bookings.resolve`, mandatory reason, audit entry) notifies both parties. The new four boundary tests bring `booking-integrity` to 14/14 and the backend suite to **116/116 PASS**. Flutter still sends status changes through the trusted API with deterministic idempotency keys; `flutter test` is **122/122 PASS** and `flutter analyze` reports **239 issues, 0 errors** (pre-existing lint noise).
+
+### UI consistency repairs (local website only; not deployed)
+
+- Provider **Update Status** is hidden when the booking has no legal next status (it previously appeared on completed/declined/cancelled cards).
+- Service names containing quotes/apostrophes no longer break the inline status handler (JSON+HTML encoded; 6 adversarial names verified).
+- `fmtD`/`fmtDT` now render API `{_seconds,_nanoseconds}` timestamps, fixing 50x "Invalid Date" observed in the live admin notifications pane.
+
+### Still NOT proven
+
+- **Production mobile path:** the repaired backend is not deployed, so `https://api.sangaso.com` still serves the old build; a live authenticated booking/status run remains **NOT TESTED**.
+- **Real FCM receipt:** **NOT TESTED** (no device/QA token); worker transport remained a deterministic double, although the worker QA suite passed 9/9 again this run.
+- **Production worker runtime / cPanel cron / service-account path:** **BLOCKED** (no owner environment access).
+- **Real Firestore production semantics:** the emulator is close but not identical to deployed rules/index configuration.
+- The website fixes are source-only until a reviewed deploy.
+
+**Status this run:** booking create/notify/outbox correctness **PASS against the real emulator**; production activation still **BLOCKED**.

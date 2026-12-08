@@ -258,3 +258,123 @@ The existing `app/artifacts/app-release-1.0.3+9.aab` (47,040,971 bytes, SHA-256 
 2. Approve deployment of the transactional backend (currently **not** on production).
 3. Existing upload keystore recovery + Play app-signing verification; rebuild AAB from current source.
 4. Edge remote debugging so production/worker/cPanel/Play checks can run.
+
+## 2026-12-08 (run 3) - Real Firestore emulator proof, rebooking boundary, cancellation audit, live-site QA
+
+No deploy, no publish, no cron, no production writes, no signing changes, no secret output. Every write below was against the loopback emulator pinned to project `demo-sangaso-local`.
+
+### 1. Booking create + notification + outbox on the real Firestore emulator - **PASS 9/9**
+
+Harness: `backend-api/scripts/qa-booking-emulator.cjs`. It loads the compiled `dist/app.js` and `dist/domain/bookings.js` (the same code intended for cPanel), injects fake Auth/Messaging doubles, uses the Admin SDK against the Firestore emulator v1.22.0 on `127.0.0.1:8080`, and refuses any non-loopback host or non-`demo-sangaso-local` project.
+
+| Case | Result | What it proves |
+|---|---|---|
+| deterministic UUIDv5 id + server-authoritative fields | PASS | spoofed seeker/provider names are ignored; server Timestamps; notification + outbox written in the same transaction |
+| 8 simultaneous identical creates | PASS | 7x200 + 1x201; exactly 1 booking, 1 notification, 1 outbox item |
+| existing active booking short-circuits | PASS | no second event or notification for the same slot |
+| 6 concurrent creates after a terminal booking | PASS | exactly 1 replacement at the deterministic chain id; terminal booking preserved; +1 notification, +1 outbox |
+| cross-participant collision | PASS | 409 `conflict`; existing document preserved; no notification |
+| Idempotency-Key replay + payload mismatch | PASS | replay marked `Idempotency-Replayed: true`; changed payload yields 409 `idempotency_conflict`; no extra booking |
+| duplicate event prevention via `notify-created` | PASS | `duplicate: true`; no additional notification |
+| rebooking chain boundary | PASS | 63 terminal bookings -> 64th allowed; 64 terminal -> 3 concurrent requests all 409 with zero writes; repeated request at the limit returns 200 `created:false` |
+| rejection leaves no partial writes | PASS | before/after identical: 198 bookings, 9 notifications, 9 outbox items |
+
+The emulator was stopped after the run and port 8080 was confirmed closed.
+
+### 2. Backend regression suite - **PASS 116/116**
+
+- `npm run build` clean; `npm test` -> **116/116 PASS**.
+- `test/booking-integrity.test.js` -> **14/14 PASS** after adding four chain-boundary cases: below limit, exactly at limit, beyond limit, and a conflicting document inside the chain.
+
+### 3. Cancellation / lifecycle consistency - **PASS on inspection; live-user runtime BLOCKED**
+
+| Action | Website SPA | Flutter | Backend domain | Firestore rules | Verdict |
+|---|---|---|---|---|---|
+| Seeker cancels `requested` -> `cancelled` | button only on `requested`; re-reads `seekerId` and status; calls API | button only on `requested`; API | seeker + `requested` only | seeker + `requested` only | consistent |
+| Provider accepts/declines `requested` | modal offers `accepted`/`declined` only | Accept / Decline | yes | yes | consistent |
+| Provider starts `accepted` -> `inProgress` | modal offers `inProgress` only | Start Job | yes | yes | consistent |
+| Provider completes `inProgress` -> `completed` | modal offers `completed` only | Complete Job | yes | yes | consistent |
+| Provider self-cancel | absent | absent | rejected | rejected | intentionally unsupported |
+| Admin cancel/override | **no UI** | **no UI** | `POST /v1/admin/bookings/:id/cancel` (staff `bookings.resolve`, reason, audit, both parties notified) | `canResolveBookings()` | API-only gap |
+
+Local-only website repairs (not deployed; live site still runs the old file):
+1. Provider **Update Status** is now rendered only when `BK_NEXT[status]` has a transition. Previously it appeared on `completed`/`declined`/`cancelled` cards and failed only after the click.
+2. `BK_NEXT` is declared before the first provider render, removing a temporal-dead-zone risk.
+3. The status modal already filtered its options through `BK_NEXT`; no change was needed there.
+4. The service name passed into the provider button's inline handler is now JSON+HTML encoded. Names containing `'`, `"`, `</script>`, newlines, backslashes and `&` were exercised: 6/6 parse and deliver the exact name.
+5. `fmtD`/`fmtDT` now accept Firestore `Timestamp`, API `{_seconds,_nanoseconds}` / `{seconds,nanoseconds}`, ISO strings and `Date`. Fixture check 7/7 correct, invalid input falls back to the existing em dash placeholder.
+
+Matrix harness: 12/12 role x status expectations (seeker cancel only on `requested`; provider update only on active statuses; review only on `completed`; chat hidden on terminal states). Inline-script syntax check parsed all six inline blocks; the only failure is the expected PHP-placeholder block (`let AUTH_MAIL_CUSTOM = <?= ... ?>;`).
+
+### 4. Live public website QA (production, read-only) - **PARTIAL PASS**
+
+- `/`, `/services.php`, `/contact.php`, `/privacy.php`, `/terms.php`, `/delete-account.php`, `/auth-action.php` -> HTTP 200, correct titles, no PHP fatal/warning markers.
+- `https://api.sangaso.com/health` -> 200 `{"status":"ok","service":"sangaso-api"}`. This proves the service is up, not that the repaired build is deployed.
+- Services grid: 10 active services; search `clean` -> 2 results; category `Plumbing` -> 2; **Load More** 8 -> 10 then "All 10 services shown"; 0 console errors; 60 requests on the root page, none >= 400.
+- Contact form: HTML5 required validation blocks an empty submit. Login modal opens/closes; signup exposes role/category and TOS/privacy checkboxes.
+- Admin console (existing signed-in admin session, read-only): 11 panes loaded; 69 accounts (26 providers, 41 seekers, remainder admins/staff), 10 active services of 14, 26 pending KYC, 47 bookings (20 requested / 8 completed / 1 declined / 18 cancelled), 3 reviews at 4.3 avg, 0 open reports; booking status filter 47 -> 8 completed -> 47; no console errors.
+- Defects found live:
+  - Notifications pane rendered **50x "Invalid Date"** because API timestamps arrive as `{_seconds,_nanoseconds}`. Fixed in local source (item 5 above); **not deployed**.
+  - Team pane shows "No staff accounts" while `/v1/admin/admins` returns `{admins:[]}` even for the signed-in owner. The endpoint lists only users carrying a `staffRole` field; the owner identity is claims-based. Display gap, not a permission bypass.
+  - Admin cancel exists only as an API; neither console exposes it.
+- **BLOCKED:** authenticated seeker/provider journeys (no test accounts/credentials provided); admin write actions (KYC approve/reject, notification send, role/bans, cancel) were deliberately not executed - no authorization to mutate production.
+- Host note: sessions are origin-scoped, so `sangaso.com` was signed in while `www.sangaso.com` was signed out. A canonical-host redirect should be decided before launch.
+
+### 5. Flutter QA - **PASS**
+
+- `flutter analyze` -> **239 issues, 0 errors** (same pre-existing `depend_on_referenced_packages` / lint-noise class as run 2).
+- `flutter test` -> **122/122 PASS** (01:14).
+- The booking action bar matches the backend/rules matrix above; status writes go through `POST /v1/bookings/:id/status` with simple-auth bearer token and deterministic `Idempotency-Key`; failures surface the server message in a SnackBar; the details page is not popped by the confirmation dialog.
+- **NOT TESTED:** live mobile booking/status against `https://api.sangaso.com` (backend fix undeployed); real FCM receipt on a device.
+
+### 6. Deployment checklist (NOT EXECUTED; owner + environment still BLOCKED)
+
+1. Rotate/revoke the Phase 8 OpenRouter key and confirm no secret backup remains under any web root.
+2. Create the Firebase service account for `ondemand-a16d1`; store at `/home/chriss/etc/sangaso/firebase-service-account.json`, mode `0600`, outside `public_html`.
+3. Set cPanel Node.js App (Node 22.x, startup `app.js`, app root `/home/chriss/sangaso-api`): `NODE_ENV=production`, `SANGASO_FIREBASE_PROJECT_ID`, `SANGASO_FB_SA_PATH`, a new `SANGASO_WORKER_SECRET` (>=32 chars), `SANGASO_API_ALLOWED_ORIGINS=https://sangaso.com,https://www.sangaso.com`, `SANGASO_TRUST_PROXY=1`, `SANGASO_API_MAX_BODY_BYTES=65536`, `LOG_LEVEL=info`.
+4. Deploy only `app.js`, `package.json`, `package-lock.json`, `dist/**`; run `npm ci --omit=dev` on the server. Never deploy `src/`, `test/`, service-account JSON, or a real `.env`.
+5. Restart the app; confirm startup log `sangaso_api_started` contains no sensitive fields.
+6. Smoke: `/health` 200; `POST /v1/bookings` without token 401; `POST /internal/worker/process-outbox` without secret 401; CORS allowed origin passes, disallowed origin rejected.
+7. Cron every minute through a `0700` wrapper that sources the secret from a file outside the web root (or `node dist/worker-cli.js`). Do not embed the raw secret in crontab.
+8. Watch `notificationOutbox` drain, `outbox_delivery_failed`, 401/403/409 rates and the Passenger/cron logs. Rollback = restore the previous app version, keep Firestore data, rotate the worker secret if compromise is suspected.
+9. Only after a confidence window, run real-device E2E with test accounts and consider tightening client-write rules.
+
+The backend is not a Git repository, so this checklist assumes a file-level deployment of the tested `dist/`.
+
+### 7. Android / Play Open Testing checklist (BLOCKED)
+
+Current state: `version: 1.0.3+9`, `applicationId com.sangaso.app`; `android/key.properties` is **absent**; `build.gradle.kts` points release signing at that file, so a release build cannot be signed; no `.jks`/`.keystore` was found. `google-services.json` is absent, but `lib/firebase_options.dart` exists and is the FlutterFire path (acceptable). The existing `artifacts/app-release-1.0.3+9.aab` (47,040,971 bytes, SHA-256 `CFF2EB7D97181B668337CE10F9B096798CB22757F029D761E57D2E1BD91D776F`) predates these repairs and must not be uploaded as proof.
+
+1. Recover the upload keystore or confirm Play App Signing custody; restore `key.properties` outside version control (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`).
+2. Build from the repaired commit: `flutter build appbundle --release`; verify with `jarsigner -verify` and `bundletool` that the AAB is signed, `com.sangaso.app`, and versionCode is unused (9 was reported free on 2026-12-04; bump to 10 if that has changed).
+3. Install the same build on a physical API 35+ device and execute seeker and provider journeys, including booking create, accept, start, complete, cancel and notification receipt.
+4. Complete Play declarations: Data safety, content rating, privacy policy (`https://sangaso.com/privacy.php`), account deletion (`https://sangaso.com/delete-account.php`), ads/no-ads, target audience.
+5. Prepare store listing (icon, feature graphic, screenshots, short/full description) and tester list; move internal -> closed -> open testing.
+6. Keep signing material and worker secrets out of Git, logs and screenshots; never rotate the upload key after the first production upload without Play support.
+
+Play Console inspection remains **BLOCKED** (no authorized access this run).
+
+### 8. Defect register update
+
+| ID | Sev | Status now | Note |
+|---|---|---|---|
+| D1 | P1 | FIXED (local) | transactional create proven on the real emulator; **not deployed** |
+| D2 | P1 | FIXED (local) | Flutter creates via API; live API run NOT TESTED |
+| D3 | P1 | FIXED (local) | Flutter status via API; live API run NOT TESTED |
+| D4 | P1 | RESOLVED for seeker; provider self-cancel unsupported by design | all four layers agree |
+| D5 | P1 | PARTIAL | worker 9/9 on emulator; production runtime/cron BLOCKED |
+| D6 | P1 | BLOCKED | no keystore/key.properties; stale AAB |
+| D7 | P1 | BLOCKED | no owner browser session for production checks |
+| D9 | P2 | NOT TESTED | real FCM/device journeys |
+| D10 | P3 | OPEN | 239 analyzer infos/warnings, 0 errors |
+| D11 | P2 | FIXED (local) | admin notifications rendered "Invalid Date" x50 |
+| D12 | P3 | FIXED (local) | provider Update Status advertised on terminal bookings |
+| D13 | P3 | OPEN | admin cancel API exists but no console UI |
+| D14 | P3 | OPEN | owner not listed in Team pane despite admin session |
+
+### 9. Honest limits
+
+- The emulator is not production: deployed rules/index configuration, credentials and network behaviour still differ. Concurrency is proven against the emulator, not production.
+- `createBooking` reads users/services outside the transaction. The booking + notification + outbox writes are atomic, but a provider role/service change racing the create is not revalidated inside the transaction (narrow P3 residual).
+- The local website repairs are unverified in a browser; the deployed site still shows the old behaviour.
+- No authenticated seeker/provider journey, no Play Console inspection, no real FCM receipt, no production deploy.
