@@ -29,7 +29,8 @@ rules_version = '2';
 //   scheduledTime, address, price, status, seekerName, seekerPhone,
 //   seekerEmail, providerName, providerPhone, providerEmail,
 //   specialInstructions, notes, createdAt, updatedAt, acceptedAt,
-//   startedAt, completedAt. Participant-only.
+//   startedAt, completedAt, cancelledAt, cancelledBy, cancelledByRole.
+//   Participant-only.
 //
 // bookings/{bookingId}/messages/{messageId}
 //   bookingId, senderId, receiverId, text, timestamp, isRead.
@@ -298,7 +299,8 @@ function isValidBookingData(data) {
       'serviceName', 'scheduledTime', 'address', 'price', 'status',
       'seekerName', 'seekerPhone', 'seekerEmail', 'providerName',
       'providerPhone', 'providerEmail', 'specialInstructions', 'notes',
-      'createdAt', 'updatedAt', 'acceptedAt', 'startedAt', 'completedAt'
+      'createdAt', 'updatedAt', 'acceptedAt', 'startedAt', 'completedAt',
+      'cancelledAt', 'cancelledBy', 'cancelledByRole'
     ])
     && isBoundedString(data.id, 128)
     && isBoundedString(data.seekerId, 128)
@@ -518,7 +520,8 @@ service cloud.firestore {
         && request.resource.data.price == resource.data.price
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status', 'updatedAt', 'acceptedAt', 'startedAt', 'completedAt'
+          'status', 'updatedAt', 'acceptedAt', 'startedAt', 'completedAt',
+          'cancelledAt', 'cancelledBy', 'cancelledByRole'
         ])
         && (
           // Seeker may cancel only before work starts.
@@ -526,10 +529,11 @@ service cloud.firestore {
             && resource.data.status == 'requested'
             && request.resource.data.status == 'cancelled')
           ||
-          // Provider participants own the active lifecycle.
+          // Provider participants own the active lifecycle. A provider may
+          // withdraw before work starts, but not once the job is in progress.
           (request.auth.uid == resource.data.providerId && (
-            (resource.data.status == 'requested' && request.resource.data.status in ['accepted', 'declined'])
-            || (resource.data.status == 'accepted' && request.resource.data.status == 'inProgress')
+            (resource.data.status == 'requested' && request.resource.data.status in ['accepted', 'declined', 'cancelled'])
+            || (resource.data.status == 'accepted' && request.resource.data.status in ['inProgress', 'cancelled'])
             || (resource.data.status == 'inProgress' && request.resource.data.status == 'completed')
           ))
           || canResolveBookings()
@@ -545,6 +549,13 @@ service cloud.firestore {
         && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['completedAt'])
           || (request.resource.data.status == 'completed' && request.resource.data.completedAt is timestamp)
+        )
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['cancelledAt', 'cancelledBy', 'cancelledByRole'])
+          || (request.resource.data.status == 'cancelled'
+            && request.resource.data.cancelledAt is timestamp
+            && request.resource.data.cancelledBy == request.auth.uid
+            && request.resource.data.cancelledByRole in ['seeker', 'provider'])
         );
 
       allow delete: if false;

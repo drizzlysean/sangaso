@@ -315,10 +315,21 @@ class _ActionBar extends StatelessWidget {
           )),
         ]);
       } else if (b.status == BookingStatus.accepted) {
-        btn = SizedBox(width: double.infinity, child: ElevatedButton.icon(
-          onPressed: () => _act(context, BookingStatus.inProgress, 'Mark job as started?'),
-          icon: const Icon(Icons.play_arrow, size: 18), label: const Text('Start Job'),
-        ));
+        // A provider may withdraw after accepting but before starting work.
+        // Once in progress, cancellation is a support/dispute path.
+        btn = Row(children: [
+          Expanded(child: OutlinedButton(
+            onPressed: () => _act(context, BookingStatus.cancelled,
+                'Cancel this booking? The customer will be notified.'),
+            style: OutlinedButton.styleFrom(foregroundColor: AppColors.error, side: const BorderSide(color: AppColors.error)),
+            child: const Text('Cancel'),
+          )),
+          const SizedBox(width: 10),
+          Expanded(flex: 2, child: ElevatedButton.icon(
+            onPressed: () => _act(context, BookingStatus.inProgress, 'Mark job as started?'),
+            icon: const Icon(Icons.play_arrow, size: 18), label: const Text('Start Job'),
+          )),
+        ]);
       } else if (b.status == BookingStatus.inProgress) {
         btn = SizedBox(width: double.infinity, child: ElevatedButton.icon(
           onPressed: () => _act(context, BookingStatus.completed, 'Mark job as completed?'),

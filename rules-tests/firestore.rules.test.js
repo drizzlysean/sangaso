@@ -177,7 +177,7 @@ test('oversized user bio is rejected on update', async () => {
 
 test('admin claim holder can moderate a user', async () => {
   await seed((db) => db.collection('users').doc('provider1').set(userDoc('provider1', 'provider')));
-  const db = env.authenticatedContext('admin1', { admin: true, email: 'admin@example.com' }).firestore();
+  const db = env.authenticatedContext('admin1', { admin: true, staff: true, role: 'admin', email: 'admin@example.com' }).firestore();
   await assertSucceeds(
     db.collection('users').doc('provider1').update({ isSuspended: true, kycApproved: false }),
   );
@@ -224,6 +224,80 @@ test('provider participant can accept a booking', async () => {
   await assertSucceeds(db.collection('bookings').doc('booking1').update({
     status: 'accepted',
     acceptedAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  }));
+});
+
+test('provider can cancel an accepted booking and records the actor', async () => {
+  await seed(async (db) => {
+    await db.collection('users').doc('seeker1').set(userDoc('seeker1'));
+    await db.collection('users').doc('provider1').set(userDoc('provider1', 'provider'));
+    await db.collection('bookings').doc('booking1')
+      .set(bookingDoc('booking1', 'seeker1', 'provider1', 'accepted'));
+  });
+  const db = env.authenticatedContext('provider1', { email: 'provider1@example.com' }).firestore();
+  await assertSucceeds(db.collection('bookings').doc('booking1').update({
+    status: 'cancelled',
+    cancelledAt: Timestamp.now(),
+    cancelledBy: 'provider1',
+    cancelledByRole: 'provider',
+    updatedAt: Timestamp.now(),
+  }));
+});
+
+test('provider cannot cancel work that is already in progress', async () => {
+  await seed(async (db) => {
+    await db.collection('users').doc('seeker1').set(userDoc('seeker1'));
+    await db.collection('users').doc('provider1').set(userDoc('provider1', 'provider'));
+    await db.collection('bookings').doc('booking1')
+      .set(bookingDoc('booking1', 'seeker1', 'provider1', 'inProgress'));
+  });
+  const db = env.authenticatedContext('provider1', { email: 'provider1@example.com' }).firestore();
+  await assertFails(db.collection('bookings').doc('booking1').update({
+    status: 'cancelled',
+    cancelledAt: Timestamp.now(),
+    cancelledBy: 'provider1',
+    cancelledByRole: 'provider',
+    updatedAt: Timestamp.now(),
+  }));
+});
+
+test('a cancelling participant cannot forge the cancellation actor', async () => {
+  await seed(async (db) => {
+    await db.collection('users').doc('seeker1').set(userDoc('seeker1'));
+    await db.collection('users').doc('provider1').set(userDoc('provider1', 'provider'));
+    await db.collection('bookings').doc('booking1')
+      .set(bookingDoc('booking1', 'seeker1', 'provider1', 'accepted'));
+  });
+  const db = env.authenticatedContext('provider1', { email: 'provider1@example.com' }).firestore();
+  await assertFails(db.collection('bookings').doc('booking1').update({
+    status: 'cancelled',
+    cancelledAt: Timestamp.now(),
+    cancelledBy: 'seeker1',
+    cancelledByRole: 'provider',
+    updatedAt: Timestamp.now(),
+  }));
+  await assertFails(db.collection('bookings').doc('booking1').update({
+    status: 'cancelled',
+    cancelledAt: Timestamp.now(),
+    cancelledBy: 'provider1',
+    cancelledByRole: 'admin',
+    updatedAt: Timestamp.now(),
+  }));
+});
+
+test('seeker can still cancel a requested booking', async () => {
+  await seed(async (db) => {
+    await db.collection('users').doc('seeker1').set(userDoc('seeker1'));
+    await db.collection('users').doc('provider1').set(userDoc('provider1', 'provider'));
+    await db.collection('bookings').doc('booking1').set(bookingDoc('booking1', 'seeker1', 'provider1'));
+  });
+  const db = env.authenticatedContext('seeker1', { email: 'seeker1@example.com' }).firestore();
+  await assertSucceeds(db.collection('bookings').doc('booking1').update({
+    status: 'cancelled',
+    cancelledAt: Timestamp.now(),
+    cancelledBy: 'seeker1',
+    cancelledByRole: 'seeker',
     updatedAt: Timestamp.now(),
   }));
 });
