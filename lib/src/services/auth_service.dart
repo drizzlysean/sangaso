@@ -309,7 +309,20 @@ class FirebaseAuthService extends AuthService {
           .set(userMap);
 
       if (!cred.user!.emailVerified) {
-        await cred.user!.sendEmailVerification();
+        // Branded verification email when this build targets the deployed
+        // auth-mail backend; otherwise Firebase's default sender.
+        final custom = _authEmailService;
+        var sent = false;
+        if (custom != null && custom.customEnabled) {
+          try {
+            sent = (await custom.requestVerificationEmail()).isSuccess;
+          } catch (_) {
+            sent = false;
+          }
+        }
+        if (!sent) {
+          await cred.user!.sendEmailVerification();
+        }
       }
 
       // Populate the cache immediately so a caller that checks

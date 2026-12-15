@@ -17,35 +17,50 @@ service firebase.storage {
     }
 
     function isAdmin() {
-      return isAuthenticated() && request.auth.token.admin == true;
+      // Guard the optional claim: accessing a missing custom claim errors.
+      return isAuthenticated()
+        && 'admin' in request.auth.token
+        && request.auth.token.admin == true;
     }
 
-    function fileNameStartsWithUid(uid) {
-      return request.resource.name.matches('^' + uid + '_[A-Za-z0-9._-]+$');
+    // The {fileName} path variable is used here (not request.resource.name,
+    // which is the full object path including the folder), so the anchor
+    // '^<uid>_' is matched against the file name alone.
+    function fileNameStartsWithUid(fileName, uid) {
+      return fileName.matches('^' + uid + '_[A-Za-z0-9._-]+$');
     }
 
-    function isAllowedImage() {
-      return request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp']
-        && request.resource.size > 0
-        && request.resource.size <= 5 * 1024 * 1024;
+    function isAllowedImage(fileName) {
+      // Preferred: explicit image content type (newer app builds send it).
+      // Compatibility: the currently installed Android build uploads via
+      // putFile without metadata, which arrives with no/generic content
+      // type and was rejected (permission-denied). Accept
+      // application/octet-stream ONLY for an image-extension file name;
+      // the caller still enforces authentication, uid-owned file name,
+      // and the size bound below.
+      return request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && (request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp']
+          || (request.resource.contentType == 'application/octet-stream'
+            && fileName.matches('(?i).+\\.(jpg|jpeg|png|webp)$')));
     }
 
     match /profile_pictures/{fileName} {
       allow read: if true;
       allow create, update: if isAuthenticated()
-        && (fileNameStartsWithUid(request.auth.uid) || isAdmin())
-        && isAllowedImage();
+        && (fileNameStartsWithUid(fileName, request.auth.uid) || isAdmin())
+        && isAllowedImage(fileName);
       allow delete: if isAuthenticated()
-        && (fileNameStartsWithUid(request.auth.uid) || isAdmin());
+        && (fileNameStartsWithUid(fileName, request.auth.uid) || isAdmin());
     }
 
     match /service_images/{fileName} {
       allow read: if true;
       allow create, update: if isAuthenticated()
-        && (fileNameStartsWithUid(request.auth.uid) || isAdmin())
-        && isAllowedImage();
+        && (fileNameStartsWithUid(fileName, request.auth.uid) || isAdmin())
+        && isAllowedImage(fileName);
       allow delete: if isAuthenticated()
-        && (fileNameStartsWithUid(request.auth.uid) || isAdmin());
+        && (fileNameStartsWithUid(fileName, request.auth.uid) || isAdmin());
     }
 
     match /{allPaths=**} {

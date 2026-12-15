@@ -1,3 +1,4 @@
+import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -204,10 +205,22 @@ class _ForgotDialogState extends State<_ForgotDialog> {
           try {
             await context.read<AuthService>().resetPassword(_ctrl.text.trim());
             if (mounted) { Navigator.pop(context);
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Reset email sent')));
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('If an account exists for that email, a reset link has been sent.')));
             }
           } catch (e) {
-            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyAuthError(e, operation: 'password_reset')), backgroundColor: AppColors.error));
+            // Account-enumeration protection: Firebase's default sender
+            // reports user-not-found, which must be shown exactly like a
+            // successful request.
+            final unknownAccount = e is FirebaseAuthException && e.code == 'user-not-found';
+            if (mounted) {
+              if (unknownAccount) {
+                final messenger = ScaffoldMessenger.of(context);
+                Navigator.pop(context);
+                messenger.showSnackBar(const SnackBar(content: Text('If an account exists for that email, a reset link has been sent.')));
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyAuthError(e, operation: 'password_reset')), backgroundColor: AppColors.error));
+              }
+            }
           } finally { if (mounted) setState(() => _loading = false); }
         },
         child: _loading ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Send'),

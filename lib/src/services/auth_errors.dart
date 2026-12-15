@@ -21,6 +21,10 @@ String friendlyAuthError(Object error, {String operation = 'auth'}) {
       case 'invalid-email':
         return 'That email address doesn\'t look right. Please check it and try again.';
       case 'user-not-found':
+        // Password reset must never reveal whether an address has an account.
+        if (operation == 'password_reset') {
+          return 'If an account exists for that email, a reset link has been sent.';
+        }
         return 'We couldn\'t find an account with that email. Sign up first or check the spelling.';
       case 'user-disabled':
         return 'This account has been disabled. Contact Sangaso support for help.';

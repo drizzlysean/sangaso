@@ -104,7 +104,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
             .child('profile_pictures')
             .child('${user.uid}_${DateTime.now().millisecondsSinceEpoch}.jpg');
 
-        final uploadTask = await storageRef.putFile(_selectedImage!);
+        // Explicit image content type: Storage rules only allow
+        // image/jpeg|png|webp, and putFile without metadata can upload
+        // with a missing/generic content type that the rules reject.
+        final metadata = SettableMetadata(contentType: 'image/jpeg');
+        final uploadTask = await storageRef.putFile(_selectedImage!, metadata);
         downloadUrl = await uploadTask.ref.getDownloadURL();
       } else {
         _showErrorSnackbar('No image selected');
@@ -113,7 +117,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
       // Update Firestore
       await FirebaseFirestore.instance.collection('users').doc(user.uid).update(
-        {'photoUrl': downloadUrl, 'updatedAt': DateTime.now().toIso8601String()},
+        {
+          'photoUrl': downloadUrl,
+          // Firestore rules require a timestamp for users/{uid}.updatedAt
+          // (newer builds); an ISO string here caused permission-denied.
+          'updatedAt': Timestamp.fromDate(DateTime.now()),
+        },
       );
 
       // Update local user model - FIXED: Use copyWith instead of constructor
@@ -144,8 +153,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
         String msg;
         switch (e.code) {
           case 'object-not-found':
-            msg = 'Upload failed: the app\'s photo storage isn\'t set up yet. '
-                'Please contact support — Firebase Storage needs to be enabled for this project.';
+          case 'bucket-not-found':
+            msg = 'Upload failed: photo storage was not found for this app '
+                '(${e.code}). Please try again or contact support.';
             break;
           case 'unauthorized':
             msg = 'Upload failed: you don\'t have permission to upload photos. '

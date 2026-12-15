@@ -159,6 +159,20 @@ function isOptionalTimestamp(data, field) {
   return !(field in data) || data[field] == null || data[field] is timestamp;
 }
 
+// Compatibility for user documents only: the currently installed app
+// build writes users/{uid}.updatedAt as an ISO-8601 string (profile
+// picture upload), while newer code sends a Timestamp. App readers
+// (firestore_date.dart) parse both. Bounded ISO string accepted here;
+// all other validators (field allow-list, self-update key limits,
+// photoUrl bounds) still apply.
+function isOptionalTimestampOrIsoString(data, field) {
+  return !(field in data) || data[field] == null
+    || data[field] is timestamp
+    || (data[field] is string
+      && data[field].size() <= 40
+      && data[field].matches('^\\d{4}-\\d{2}-\\d{2}T.*'));
+}
+
 function isBoundedUrl(value, maxLen) {
   return value is string
     && value.size() <= maxLen
@@ -265,8 +279,8 @@ function isValidUserData(data) {
     && isOptionalBoundedString(data, 'bio', 1000)
     && isOptionalBoundedString(data, 'heardAbout', 300)
     && (!('basePrice' in data) || data.basePrice == null || (data.basePrice is number && data.basePrice >= 0 && data.basePrice <= 1000000))
-    && isOptionalTimestamp(data, 'createdAt')
-    && isOptionalTimestamp(data, 'updatedAt')
+    && isOptionalTimestampOrIsoString(data, 'createdAt')
+    && isOptionalTimestampOrIsoString(data, 'updatedAt')
     && (!('consent' in data) || isValidConsent(data.consent))
     && (!('fcmTokens' in data) || isValidLegacyFcmTokens(data.fcmTokens));
 }

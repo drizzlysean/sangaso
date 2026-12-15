@@ -92,9 +92,9 @@ jobs:
               echo "build_number must be numeric" >&2
               exit 1
             fi
-            flutter build appbundle --release --build-number="$BUILD_NUMBER"
+            flutter build appbundle --release --dart-define=SANGASO_AUTH_MAIL_CUSTOM=1 --build-number="$BUILD_NUMBER"
           else
-            flutter build appbundle --release
+            flutter build appbundle --release --dart-define=SANGASO_AUTH_MAIL_CUSTOM=1
           fi
 
       - name: Upload AAB
