@@ -129,7 +129,9 @@ void main() {
     await tester.tap(find.text('Send'));
     await tester.pumpAndSettle();
     expect(auth.resetCalls, contains('forgot@test.sangaso.com'));
-    expect(find.text('Reset email sent'), findsOneWidget);
+    expect(
+        find.text('If an account exists for that email, a reset link has been sent.'),
+        findsOneWidget);
   });
 
   testWidgets('password reset failure shows friendly error', (tester) async {

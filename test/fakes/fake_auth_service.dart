@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sangaso/src/models/user_model.dart';
 import 'package:sangaso/src/services/auth_service.dart';
+import 'package:sangaso/src/services/role_resolution.dart';
 
 /// Test double for AuthService — never touches Firebase.
 class FakeAuthService extends ChangeNotifier implements AuthService {
@@ -38,6 +39,34 @@ class FakeAuthService extends ChangeNotifier implements AuthService {
 
   @override
   Stream<UserModel?> get userChanges => Stream.value(currentUserModel);
+
+  /// Test hook: staff context returned by [staffContext].
+  StaffContext? staffContextOverride;
+
+  /// Test hook: value returned by [roleResolutionFailed].
+  bool roleResolutionFailedValue = false;
+
+  @override
+  StaffContext? get staffContext =>
+      staffContextOverride ??
+      (currentUserModel?.isStaff == true
+          ? StaffContext(
+              uid: currentUserModel!.id,
+              role: currentUserModel!.effectiveStaffRole!,
+              permissions: permissionsFor(currentUserModel!.effectiveStaffRole!),
+            )
+          : null);
+
+  @override
+  bool get roleResolutionFailed => roleResolutionFailedValue;
+
+  int refreshRoleContextCalls = 0;
+
+  @override
+  Future<void> refreshRoleContext() async {
+    refreshRoleContextCalls++;
+    notifyListeners();
+  }
 
   @override
   Future<void> signIn(String email, String password) async {
@@ -124,7 +153,6 @@ class FakeAuthService extends ChangeNotifier implements AuthService {
     notifyListeners();
   }
 
-  @override
   List<String> resetCalls = [];
 
   /// Optional error thrown by resetPassword (e.g. a branded-transport

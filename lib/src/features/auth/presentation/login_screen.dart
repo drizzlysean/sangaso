@@ -7,7 +7,6 @@ import '../../../core/constants/legal_links.dart';
 import '../../../core/widgets/brand.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
-import '../../../models/user_model.dart';
 import '../../../services/auth_service.dart';
 import '../../../services/auth_errors.dart';
 
@@ -49,7 +48,7 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       final u = context.read<AuthService>().currentUserModel;
       if (u == null) { context.go('/'); return; }
-      context.go(u.role == UserRole.admin ? '/admin' : '/home');
+      context.go(u.isStaff ? '/admin' : '/home');
     } catch (e) {
       if (mounted) {
         setState(() => _loading = false);
@@ -69,7 +68,7 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       final u = context.read<AuthService>().currentUserModel;
       if (u == null) { context.go('/'); return; }
-      context.go(u.role == UserRole.admin ? '/admin' : '/home');
+      context.go(u.isStaff ? '/admin' : '/home');
     } catch (e) {
       if (mounted) setState(() => _loading = false);
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(

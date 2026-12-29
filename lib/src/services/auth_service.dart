@@ -9,6 +9,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 // USE RELATIVE IMPORT INSTEAD OF PACKAGE IMPORT:
 import '../models/user_model.dart'; // This should work since both are in src folder
 import 'auth_email_service.dart';
+import 'role_resolution.dart';
 
 /// Outcome of a Google sign-in attempt.
 enum GoogleSignInOutcome {
@@ -25,6 +26,19 @@ abstract class AuthService extends ChangeNotifier {
   Stream<UserModel?> get userChanges;
   UserModel? get currentUserModel;
   bool get isInitialized;
+
+  /// Backend-confirmed staff context (`GET /v1/admin/context`), or a
+  /// claims-derived context for staff; null for ordinary participants.
+  StaffContext? get staffContext;
+
+  /// True when a Firebase user is signed in but their profile/role could
+  /// not be resolved. The router shows an explicit error state instead of
+  /// silently treating the account as signed-out or as a seeker.
+  bool get roleResolutionFailed;
+
+  /// Re-load profile + claims and re-confirm staff context with the
+  /// backend. Used on retry from the role-error screen and app resume.
+  Future<void> refreshRoleContext();
 
   Future<void> signIn(String email, String password);
   Future<GoogleSignInOutcome> signInWithGoogle();
@@ -48,42 +62,111 @@ class FirebaseAuthService extends AuthService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   UserModel? _cachedUser;
   bool _isInitialized = false;
-  String? _previousUserId;
 
   /// Optional branded-email client (website `api/auth-mail.php`). Present in
   /// every build, but only ACTIVE when the build enables the custom
   /// transport; otherwise Firebase's default sender stays in charge.
   final AuthEmailService? _authEmailService;
 
+  StaffContext? _staffContext;
+  bool _roleResolutionFailed = false;
+  Future<void>? _loadInFlight;
+
   FirebaseAuthService({AuthEmailService? authEmailService})
       : _authEmailService = authEmailService {
-    // Safety net: Force initialization after 5 seconds if stream doesn't emit
+    // Safety net: force initialization after 5 seconds ONLY when no
+    // Firebase user is pending. A signed-in user whose profile has not
+    // resolved yet must never be flipped to "initialized, logged out".
     Future.delayed(const Duration(seconds: 5), () {
-      if (!_isInitialized) {
+      if (!_isInitialized && _auth.currentUser == null) {
         _isInitialized = true;
         notifyListeners();
       }
     });
 
-    _auth.authStateChanges().listen((User? user) async {
-      final String? currentUserId = user?.uid;
+    // idTokenChanges (not authStateChanges) so claim changes and token
+    // refreshes while signed in re-resolve the role and re-route.
+    _auth.idTokenChanges().listen((User? user) {
+      _loadInFlight ??= _loadCurrentUser(user).whenComplete(() => _loadInFlight = null);
+    });
+  }
 
-      // Always update when user changes
-      if (_previousUserId != currentUserId || !_isInitialized) {
-        _previousUserId = currentUserId;
+  Future<void> _loadCurrentUser(User? user) async {
+    if (user == null) {
+      _cachedUser = null;
+      _staffContext = null;
+      _roleResolutionFailed = false;
+    } else {
+      var model = await getCurrentUserModel();
+      model ??= await getCurrentUserModel(); // one retry on transient failure
+      if (model == null) {
+        _cachedUser = null;
+        _staffContext = null;
+        _roleResolutionFailed = true;
+      } else {
+        _cachedUser = model;
+        _roleResolutionFailed = false;
+        await _refreshStaffContext(model);
+      }
+    }
 
-        if (user == null) {
-          _cachedUser = null;
-        } else {
-          _cachedUser = await getCurrentUserModel();
+    _isInitialized = true;
+    notifyListeners();
+  }
+
+  /// Confirm staff authority with the backend (live Auth re-read there).
+  /// Best-effort: on failure keep a claims-derived context — the backend
+  /// still enforces every permission on each API call.
+  Future<void> _refreshStaffContext(UserModel model) async {
+    if (!model.isStaff) {
+      _staffContext = null;
+      return;
+    }
+    final role = model.effectiveStaffRole;
+    if (role == null) {
+      _staffContext = null;
+      return;
+    }
+    try {
+      final token = await _auth.currentUser?.getIdToken();
+      if (token == null) throw StateError('No ID token');
+      final client = http.Client();
+      try {
+        final resp = await client.get(
+          Uri.parse('https://api.sangaso.com/v1/admin/context'),
+          headers: {'Authorization': 'Bearer $token'},
+        );
+        if (resp.statusCode == 200) {
+          _staffContext = StaffContext.fromJson(
+              jsonDecode(resp.body) as Map<String, dynamic>);
+          return;
         }
-
-        _isInitialized = true;
-
-        // Always notify listeners to ensure UI updates immediately
-        notifyListeners();
+      } finally {
+        client.close();
       }
-    });
+    } catch (_) {
+      // Fall through to claims-derived context.
+    }
+    _staffContext = StaffContext(
+      uid: model.id,
+      email: model.email,
+      role: role,
+      permissions: permissionsFor(role),
+    );
+  }
+
+  @override
+  StaffContext? get staffContext => _staffContext;
+
+  @override
+  bool get roleResolutionFailed => _roleResolutionFailed;
+
+  @override
+  Future<void> refreshRoleContext() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+    _loadInFlight ??= _loadCurrentUser(user).whenComplete(() => _loadInFlight = null);
+    await _loadInFlight;
   }
 
   @override
@@ -113,7 +196,31 @@ class FirebaseAuthService extends AuthService {
       if (doc.exists) {
         final data = doc.data();
         if (data != null) {
-          return UserModel.fromMap(data);
+          final model = UserModel.fromMap(data);
+          // Claims are authoritative for staff routing (see
+          // resolveStaffRole). Force-refresh so a just-revoked/just-granted
+          // role is honoured immediately instead of from a stale token.
+          Map<String, dynamic>? claims;
+          try {
+            final tokenResult = await user.getIdTokenResult(true);
+            claims = tokenResult.claims;
+          } catch (_) {
+            try {
+              claims = (await user.getIdTokenResult()).claims;
+            } catch (_) {
+              claims = null; // fall back to document fields only
+            }
+          }
+          final resolved = resolveStaffRole(
+            claims: claims,
+            staffRoleField: data['staffRole'],
+            documentRoleField: data['role'],
+          );
+          if (resolved == model.staffRole) return model;
+          // copyWith cannot clear to null; rebuild when revoking.
+          return resolved == null
+              ? UserModel.fromMap({...data, 'staffRole': null, 'role': model.role.name})
+              : model.copyWith(staffRole: resolved);
         }
       }
     } catch (e) {
@@ -153,8 +260,9 @@ class FirebaseAuthService extends AuthService {
     // currentUserModel immediately after this call resolves.
     final uid = _auth.currentUser?.uid;
     if (uid != null) {
-      _previousUserId = uid;
       _cachedUser = await getCurrentUserModel();
+      _roleResolutionFailed = _cachedUser == null;
+      if (_cachedUser != null) await _refreshStaffContext(_cachedUser!);
       _isInitialized = true;
       notifyListeners();
     }
@@ -181,8 +289,9 @@ class FirebaseAuthService extends AuthService {
       final cred = await _auth.signInWithCredential(credential);
       final uid = cred.user?.uid;
       if (uid == null) return GoogleSignInOutcome.signedIn;
-      _previousUserId = uid;
       _cachedUser = await getCurrentUserModel();
+      _roleResolutionFailed = _cachedUser == null;
+      if (_cachedUser != null) await _refreshStaffContext(_cachedUser!);
       _isInitialized = true;
       notifyListeners();
       return GoogleSignInOutcome.signedIn;
@@ -253,7 +362,6 @@ class FirebaseAuthService extends AuthService {
       _cachedUser = await getCurrentUserModel();
     }
     _pendingGoogleUser = null;
-    _previousUserId = uid;
     _isInitialized = true;
     notifyListeners();
   }
@@ -328,7 +436,6 @@ class FirebaseAuthService extends AuthService {
       // Populate the cache immediately so a caller that checks
       // currentUserModel right after signUp() resolves sees the new
       // user rather than a possibly-still-null cache.
-      _previousUserId = cred.user!.uid;
       _cachedUser = userModel;
       _isInitialized = true;
       notifyListeners();
@@ -343,7 +450,10 @@ class FirebaseAuthService extends AuthService {
       // Google sign-in may not have been used; ignore.
     }
     await _auth.signOut();
-    // Listener will handle notifyListeners
+    _cachedUser = null;
+    _staffContext = null;
+    _roleResolutionFailed = false;
+    // Listener will also fire with a null user and notify.
   }
 
   @override

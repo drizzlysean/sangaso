@@ -1,6 +1,7 @@
 // lib/src/models/user_model.dart
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../services/role_resolution.dart';
 import 'firestore_date.dart';
 
 enum UserRole { seeker, provider, admin }
@@ -26,6 +27,12 @@ class UserModel {
   // Admin moderation fields
   final bool isBanned;
   final bool isSuspended;
+  // Server-maintained staff authority (custom claims / users.staffRole).
+  // Never written by the client: excluded from toMap() so profile updates
+  // can neither mint nor clobber it. Null for ordinary participants.
+  final StaffRole? staffRole;
+  // Provider KYC approval flag (backend/staff-maintained; read-only here).
+  final bool kycApproved;
   // Timestamps
   final DateTime? createdAt;
   final DateTime? updatedAt;
@@ -47,9 +54,19 @@ class UserModel {
     this.heardAbout,
     this.isBanned = false,
     this.isSuspended = false,
+    this.staffRole,
+    this.kycApproved = false,
     this.createdAt,
     this.updatedAt,
   });
+
+  /// True when this account carries staff authority (claims/staffRole/doc).
+  bool get isStaff => staffRole != null || role == UserRole.admin;
+
+  /// Effective staff role, if any. Falls back to [staffRole] only; the
+  /// participant [role] alone never grants granular staff permissions.
+  StaffRole? get effectiveStaffRole =>
+      staffRole ?? (role == UserRole.admin ? StaffRole.admin : null);
 
   Map<String, dynamic> toMap() {
     return {
@@ -78,9 +95,17 @@ class UserModel {
     return UserModel(
       id: map['id'] ?? '',
       email: map['email'] ?? '',
+      // Participant role only. Staff strings in the doc role field (or a
+      // missing/unknown value) must NOT collapse silently into a staff or
+      // seeker decision — they resolve via staffRole below, and unknown
+      // participant values fall back to seeker as before.
       role: UserRole.values.firstWhere(
         (e) => e.name == map['role'],
         orElse: () => UserRole.seeker,
+      ),
+      staffRole: resolveStaffRole(
+        staffRoleField: map['staffRole'],
+        documentRoleField: map['role'],
       ),
       isVerified: map['isVerified'] ?? false,
       displayName: map['displayName'],
@@ -95,6 +120,7 @@ class UserModel {
       heardAbout: map['heardAbout'],
       isBanned: map['isBanned'] ?? false,
       isSuspended: map['isSuspended'] ?? false,
+      kycApproved: map['kycApproved'] ?? false,
       createdAt: parseFirestoreDateOrNull(map['createdAt'], field: 'createdAt'),
       updatedAt: parseFirestoreDateOrNull(map['updatedAt'], field: 'updatedAt'),
     );
@@ -118,6 +144,8 @@ class UserModel {
     String? heardAbout,
     bool? isBanned,
     bool? isSuspended,
+    StaffRole? staffRole,
+    bool? kycApproved,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -138,6 +166,8 @@ class UserModel {
       heardAbout: heardAbout ?? this.heardAbout,
       isBanned: isBanned ?? this.isBanned,
       isSuspended: isSuspended ?? this.isSuspended,
+      staffRole: staffRole ?? this.staffRole,
+      kycApproved: kycApproved ?? this.kycApproved,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );

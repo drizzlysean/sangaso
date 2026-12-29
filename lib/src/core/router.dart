@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
 
 import '../features/admin/presentation/admin_dashboard_screen.dart';
 import '../features/auth/presentation/01_welcome_screen.dart';
@@ -20,7 +21,6 @@ import '../features/profile/presentation/profile_setup_screen.dart';
 import '../features/profile/presentation/provider_profile_screen.dart';
 import '../features/search/presentation/search_screen.dart';
 import '../features/search/presentation/service_details_screen.dart';
-import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../widgets/main_shell.dart';
 
@@ -41,11 +41,22 @@ GoRouter createRouter(AuthService authService) {
         return isSplash ? null : '/';
       }
 
+      // Signed in but profile/role unresolved: explicit error state, never
+      // a silent signed-out or seeker fall-through.
+      if (authService.roleResolutionFailed) {
+        return path == '/role-error' ? null : '/role-error';
+      }
+
 if (user == null) {
       if (isSplash) return '/welcome';
       if (isAuthPath) return null;
       return '/welcome';
     }
+
+    // Staff authority (claims/staffRole/backend context), NOT the
+    // participant role string alone. Bootstrap keeps role='seeker' for
+    // staff; claims/staffRole decide. See role_resolution.dart.
+    final isStaff = user.isStaff || authService.staffContext != null;
 
     if (!user.isVerified) {
       if (isVerifying) return null;
@@ -63,18 +74,20 @@ if (user == null) {
     final isProfileSetup = path == '/profile-setup';
     final displayName = user.displayName ?? '';
     final city = user.city ?? '';
-    if ((displayName.isEmpty || city.isEmpty) && !isProfileSetup) {
+    // Staff are exempt: their participant profile may legitimately omit
+    // displayName/city, and trapping them in setup lost the admin landing.
+    if (!isStaff && (displayName.isEmpty || city.isEmpty) && !isProfileSetup) {
       return '/profile-setup';
     }
 
-    // Admin routes require an admin-role user; the backend claim is enforced
-    // by Firestore rules, this guard prevents ordinary users from opening it.
-    if (path.startsWith('/admin') && user.role != UserRole.admin) {
+    // Admin routes require staff authority; the backend enforces the same
+    // boundary server-side on every /v1/admin call.
+    if (path.startsWith('/admin') && !isStaff) {
       return '/home';
     }
 
     if (isAuthPath || isSplash || isVerifying) {
-        if (user.role == UserRole.admin) return '/admin';
+        if (isStaff) return '/admin';
         return '/home';
       }
 
@@ -88,6 +101,38 @@ if (user == null) {
       GoRoute(path: '/verify-email', builder: (context, state) => const VerifyEmailScreen()),
       GoRoute(path: '/profile-setup', builder: (context, state) => const ProfileSetupScreen()),
       GoRoute(path: '/admin', builder: (context, state) => const AdminDashboardScreen()),
+      GoRoute(
+        path: '/role-error',
+        builder: (context, state) => Scaffold(
+          appBar: AppBar(title: const Text('Account unavailable')),
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'We could not verify your account details. Please retry, or sign out and sign in again.',
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton(
+                    onPressed: () => context.read<AuthService>().refreshRoleContext(),
+                    child: const Text('Retry'),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      await context.read<AuthService>().signOut();
+                      if (context.mounted) context.go('/welcome');
+                    },
+                    child: const Text('Sign out'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
       GoRoute(
         path: '/access-denied',
         builder: (context, state) => Scaffold(
